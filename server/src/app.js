@@ -54,7 +54,7 @@ const mountedModules = {
   jobs: true,
   candidates: mountOptionalRoute('/api/candidates', './routes/candidateRoutes'),
   diagnostic: mountOptionalRoute('/api/diagnostic', './routes/diagnosticRoutes'),
-  roadmap: mountOptionalRoute('/api/roadmap', './routes/roadmapRoutes'),
+  roadmap: mountOptionalRoute('/api', './routes/roadmapRoutes'),
 };
 
 app.get('/api/health', (_req, res) => {

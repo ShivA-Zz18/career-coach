@@ -36,8 +36,8 @@ export const evaluateDiagnosticQuiz = (payload) =>
   apiClient.post("/api/diagnostic/evaluate", payload);
 
 // Member 4 — 4-Week Roadmap & YouTube Courses
-export const generateRoadmap = (candidateId) =>
-  apiClient.post("/api/roadmap/generate", { candidateId });
+export const generateRoadmap = (candidateId, dailyStudyHours = 2) =>
+  apiClient.post("/api/roadmap/generate", { candidateId, dailyStudyHours });
 
 export const getRecommendedCourses = async (candidateId) => {
   try {

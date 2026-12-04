@@ -98,6 +98,7 @@ router.post('/scan', uploadResumePdf, async (req, res, next) => {
       interests,
       location,
       resumeText,
+      resumeFileName: uploadedFile.originalname,
       resumeUrl: `/uploads/${uploadedFile.filename}`,
       extractedProfile: {
         education: profile.education,

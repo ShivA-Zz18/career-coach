@@ -78,6 +78,60 @@ function buildFallbackCourses(gaps) {
   }));
 }
 
+function normalizeRoadmapWeeks(rawWeeks) {
+  if (!Array.isArray(rawWeeks)) return [];
+  return rawWeeks.map((w, idx) => {
+    const tasks = Array.isArray(w.days)
+      ? w.days.map(
+          (d) =>
+            `Day ${d.day}: ${d.topic || "Study"}${
+              Array.isArray(d.tasks) && d.tasks[0] ? ` — ${d.tasks[0]}` : ""
+            }`
+        )
+      : Array.isArray(w.tasks)
+      ? w.tasks
+      : [];
+
+    return {
+      week: w.week || idx + 1,
+      title: w.objective || w.title || `Week ${idx + 1} Focus`,
+      focusSkill: Array.isArray(w.skills) ? w.skills.join(", ") : w.focusSkill || "",
+      milestone: w.milestone || "",
+      tasks,
+    };
+  });
+}
+
+function normalizeCourseItems(rawGroups, fallbackGaps) {
+  if (!Array.isArray(rawGroups) || rawGroups.length === 0) {
+    return buildFallbackCourses(fallbackGaps);
+  }
+
+  const cards = [];
+  rawGroups.forEach((group, gi) => {
+    if (Array.isArray(group.playlists) && group.playlists.length > 0) {
+      group.playlists.slice(0, 2).forEach((p, pi) => {
+        cards.push({
+          id: p.playlistId || `yt-${gi}-${pi}`,
+          targetSkill: group.skill,
+          provider: "YouTube Playlist",
+          title: p.title || `${group.skill} Playlist`,
+          channel: p.channelTitle || "YouTube",
+          thumbnail: p.thumbnail || null,
+          description: `Curated YouTube playlist for ${group.skill}.`,
+          url: p.url,
+        });
+      });
+    } else if (group.title && group.url) {
+      cards.push(group);
+    } else if (group.skill) {
+      cards.push(...buildFallbackCourses([group.skill]));
+    }
+  });
+
+  return cards.length > 0 ? cards : buildFallbackCourses(fallbackGaps);
+}
+
 export default function DashboardPage() {
   const navigate = useNavigate();
   const {
@@ -102,10 +156,11 @@ export default function DashboardPage() {
 
     const loadRoadmapAndCourses = async () => {
       try {
-        const rRes = await generateRoadmap(candidateId);
-        const weeks = rRes.data?.roadmap?.weeks || rRes.data?.weeks;
+        const rRes = await generateRoadmap(candidateId, 2);
+        const weeks =
+          rRes.data?.data?.weeks || rRes.data?.roadmap?.weeks || rRes.data?.weeks;
         if (Array.isArray(weeks) && weeks.length > 0) {
-          setRoadmap(weeks);
+          setRoadmap(normalizeRoadmapWeeks(weeks));
         } else {
           setRoadmap(buildFallbackRoadmap(gaps));
         }
@@ -115,9 +170,9 @@ export default function DashboardPage() {
 
       try {
         const cRes = await getRecommendedCourses(candidateId);
-        const list = cRes.data?.courses || cRes.data?.playlists;
+        const list = cRes.data?.data || cRes.data?.courses || cRes.data?.playlists;
         if (Array.isArray(list) && list.length > 0) {
-          setCourses(list);
+          setCourses(normalizeCourseItems(list, gaps));
         } else {
           setCourses(buildFallbackCourses(gaps));
         }

@@ -97,9 +97,19 @@ const candidateSchema = new mongoose.Schema(
       }
     },
     targetRole: { type: String, trim: true, required: true, maxlength: 100 },
+    domain: { type: String, trim: true, default: 'Software Engineering', maxlength: 100 },
+    location: { type: String, trim: true, default: 'India', maxlength: 120 },
     interests: { type: [String], default: [], set: trimStringList },
     resumeText: { type: String, default: '', select: false },
     resumeFileName: { type: String, trim: true },
+    resumeUrl: { type: String, trim: true, default: '' },
+    extractedProfile: {
+      education: { type: [String], default: [] },
+      projects: { type: [String], default: [] },
+      experience: { type: [String], default: [] },
+      skills: { type: [String], default: [] }
+    },
+    requiredSkillsAnalysis: { type: mongoose.Schema.Types.Mixed, default: null },
     claimedSkills: { type: [String], default: [] },
     missingSkills: { type: [String], default: [] },
     verifiedSkills: { type: [String], default: [] },

@@ -78,16 +78,29 @@ export function CandidateProvider({ children }) {
     if (!id) return null;
     try {
       const res = await getCandidateReport(id);
-      const data = res.data?.candidate || res.data?.data || res.data;
+      const payload = res.data?.data || res.data;
+      if (payload?.candidate && payload?.skills) {
+        const merged = {
+          ...candidate,
+          ...payload.candidate,
+          _id: payload.candidate.id || payload.candidate._id || id,
+          ...payload.skills,
+          roadmap: payload.roadmap || [],
+          courses: payload.courses || [],
+        };
+        setCandidate(merged);
+        return merged;
+      }
+      const data = res.data?.candidate || payload;
       if (data && typeof data === "object") {
         setCandidate(data);
         return data;
       }
     } catch {
-      // Member 2 candidate endpoint may not be mounted yet; keep snapshot.
+      // Endpoint unavailable; keep snapshot.
     }
     return null;
-  }, [candidateId]);
+  }, [candidateId, candidate]);
 
   const toggleTaskComplete = useCallback((taskKey) => {
     setCompletedTasks((prev) =>
