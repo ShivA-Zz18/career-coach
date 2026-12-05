@@ -4,6 +4,8 @@ import { AnimatePresence, motion } from "framer-motion";
 import { CandidateProvider } from "./context/CandidateContext.jsx";
 import AmbientBackground from "./components/AmbientBackground.jsx";
 import Navbar from "./components/Navbar.jsx";
+import RoadmapGuard from "./components/RoadmapGuard.jsx";
+import StudentChatbot from "./components/StudentChatbot.jsx";
 
 const OnboardingPage = lazy(() => import("./pages/OnboardingPage.jsx"));
 const DiagnosticQuizPage = lazy(() => import("./pages/DiagnosticQuizPage.jsx"));
@@ -58,7 +60,19 @@ function AppRoutes() {
             path="/dashboard"
             element={
               <PageTransition>
-                <DashboardPage />
+                <RoadmapGuard>
+                  <DashboardPage />
+                </RoadmapGuard>
+              </PageTransition>
+            }
+          />
+          <Route
+            path="/roadmap"
+            element={
+              <PageTransition>
+                <RoadmapGuard>
+                  <DashboardPage />
+                </RoadmapGuard>
               </PageTransition>
             }
           />
@@ -86,6 +100,7 @@ export default function App() {
         <div className="relative z-10 min-h-screen">
           <Navbar />
           <AppRoutes />
+          <StudentChatbot />
         </div>
       </BrowserRouter>
     </CandidateProvider>

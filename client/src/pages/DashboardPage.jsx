@@ -1,136 +1,13 @@
-import { useEffect } from "react";
 import { useNavigate } from "react-router-dom";
-import { Sparkles, ArrowRight, Briefcase } from "lucide-react";
-import { generateRoadmap, getRecommendedCourses } from "../services/api.js";
+import { Sparkles, ArrowRight, Briefcase, RefreshCw, Zap } from "lucide-react";
 import { useCandidate } from "../context/CandidateContext.jsx";
+import { useProgressionStore } from "../hooks/useProgressionStore.js";
+import { useRoadmapLoader } from "../hooks/useRoadmapLoader.js";
 import CoachStepper from "../components/CoachStepper.jsx";
 import SkillGapCard from "../components/SkillGapCard.jsx";
 import RoadmapTimeline from "../components/RoadmapTimeline.jsx";
 import PlaylistCard from "../components/PlaylistCard.jsx";
-
-function buildFallbackRoadmap(gaps) {
-  const g1 = gaps[0] || "Core Backend APIs";
-  const g2 = gaps[1] || "TypeScript & Testing";
-  const g3 = gaps[2] || "Docker & Cloud Basics";
-  const g4 = gaps[3] || "Mock Interviews & Portfolio";
-
-  return [
-    {
-      week: 1,
-      title: `Strengthen ${g1}`,
-      focusSkill: g1,
-      milestone: `Build a small CRUD + validation module using ${g1}`,
-      tasks: [
-        `Review fundamentals and core patterns of ${g1}`,
-        `Complete 3 hands-on exercises targeting ${g1}`,
-        "Push clean documented code to GitHub",
-      ],
-    },
-    {
-      week: 2,
-      title: `Master ${g2}`,
-      focusSkill: g2,
-      milestone: `Refactor one existing project with ${g2}`,
-      tasks: [
-        `Study ${g2} best practices and edge-case handling`,
-        "Add automated checks or schema validation",
-        "Solve 5 timed problem-solving questions",
-      ],
-    },
-    {
-      week: 3,
-      title: `Deploy with ${g3}`,
-      focusSkill: g3,
-      milestone: "Containerize and test your full-stack project",
-      tasks: [
-        `Set up environment templates and ${g3} workflow`,
-        "Verify API error handling and caching",
-        "Record a 2-minute demo walkthrough",
-      ],
-    },
-    {
-      week: 4,
-      title: `Target Role Readiness & ${g4}`,
-      focusSkill: g4,
-      milestone: "Apply to top matched internships & entry-level roles",
-      tasks: [
-        "Update resume with newly verified projects & skills",
-        "Complete 2 mock technical interviews",
-        "Apply via the Job & Internship Portal",
-      ],
-    },
-  ];
-}
-
-function buildFallbackCourses(gaps) {
-  const skills = gaps.length > 0 ? gaps : ["React", "Node.js", "Docker", "SQL"];
-  return skills.slice(0, 4).map((skill, idx) => ({
-    id: `fallback-${idx}`,
-    targetSkill: skill,
-    provider: idx % 2 === 0 ? "YouTube Playlist" : "freeCodeCamp / NPTEL",
-    title: `${skill} Complete Practical Course & Project Track`,
-    channel: idx % 2 === 0 ? "freeCodeCamp.org" : "NPTEL / Official Docs",
-    description: `Structured learning playlist curated to close your skill gap in ${skill} with real coding walkthroughs.`,
-    url:
-      idx % 2 === 0
-        ? `https://www.youtube.com/results?search_query=${encodeURIComponent(skill + " full course playlist")}`
-        : `https://www.freecodecamp.org/news/search/?query=${encodeURIComponent(skill)}`,
-  }));
-}
-
-function normalizeRoadmapWeeks(rawWeeks) {
-  if (!Array.isArray(rawWeeks)) return [];
-  return rawWeeks.map((w, idx) => {
-    const tasks = Array.isArray(w.days)
-      ? w.days.map(
-          (d) =>
-            `Day ${d.day}: ${d.topic || "Study"}${
-              Array.isArray(d.tasks) && d.tasks[0] ? ` — ${d.tasks[0]}` : ""
-            }`
-        )
-      : Array.isArray(w.tasks)
-      ? w.tasks
-      : [];
-
-    return {
-      week: w.week || idx + 1,
-      title: w.objective || w.title || `Week ${idx + 1} Focus`,
-      focusSkill: Array.isArray(w.skills) ? w.skills.join(", ") : w.focusSkill || "",
-      milestone: w.milestone || "",
-      tasks,
-    };
-  });
-}
-
-function normalizeCourseItems(rawGroups, fallbackGaps) {
-  if (!Array.isArray(rawGroups) || rawGroups.length === 0) {
-    return buildFallbackCourses(fallbackGaps);
-  }
-
-  const cards = [];
-  rawGroups.forEach((group, gi) => {
-    if (Array.isArray(group.playlists) && group.playlists.length > 0) {
-      group.playlists.slice(0, 2).forEach((p, pi) => {
-        cards.push({
-          id: p.playlistId || `yt-${gi}-${pi}`,
-          targetSkill: group.skill,
-          provider: "YouTube Playlist",
-          title: p.title || `${group.skill} Playlist`,
-          channel: p.channelTitle || "YouTube",
-          thumbnail: p.thumbnail || null,
-          description: `Curated YouTube playlist for ${group.skill}.`,
-          url: p.url,
-        });
-      });
-    } else if (group.title && group.url) {
-      cards.push(group);
-    } else if (group.skill) {
-      cards.push(...buildFallbackCourses([group.skill]));
-    }
-  });
-
-  return cards.length > 0 ? cards : buildFallbackCourses(fallbackGaps);
-}
+import RoadmapLoadingBuffer from "../components/RoadmapLoadingBuffer.jsx";
 
 export default function DashboardPage() {
   const navigate = useNavigate();
@@ -138,51 +15,23 @@ export default function DashboardPage() {
     candidateId,
     candidate,
     diagnosticResult,
-    roadmap,
-    courses,
     completedTasks,
-    setRoadmap,
-    setCourses,
     toggleTaskComplete,
   } = useCandidate();
+  const { roadmapUnlocked } = useProgressionStore();
 
-  useEffect(() => {
-    if (!candidateId) return;
-
-    const gaps = [
-      ...(candidate?.needsRevisionSkills || []),
-      ...(candidate?.missingSkills || []),
-    ];
-
-    const loadRoadmapAndCourses = async () => {
-      try {
-        const rRes = await generateRoadmap(candidateId, 2);
-        const weeks =
-          rRes.data?.data?.weeks || rRes.data?.roadmap?.weeks || rRes.data?.weeks;
-        if (Array.isArray(weeks) && weeks.length > 0) {
-          setRoadmap(normalizeRoadmapWeeks(weeks));
-        } else {
-          setRoadmap(buildFallbackRoadmap(gaps));
-        }
-      } catch {
-        if (!roadmap) setRoadmap(buildFallbackRoadmap(gaps));
-      }
-
-      try {
-        const cRes = await getRecommendedCourses(candidateId);
-        const list = cRes.data?.data || cRes.data?.courses || cRes.data?.playlists;
-        if (Array.isArray(list) && list.length > 0) {
-          setCourses(normalizeCourseItems(list, gaps));
-        } else {
-          setCourses(buildFallbackCourses(gaps));
-        }
-      } catch {
-        if (courses.length === 0) setCourses(buildFallbackCourses(gaps));
-      }
-    };
-
-    loadRoadmapAndCourses();
-  }, [candidateId, candidate?.needsRevisionSkills, candidate?.missingSkills]); // eslint-disable-line react-hooks/exhaustive-deps
+  const {
+    roadmap,
+    courses,
+    isLoading,
+    bufferStage,
+    error,
+    cacheStatus,
+    retry,
+  } = useRoadmapLoader({
+    enabled: Boolean(candidateId && roadmapUnlocked),
+    dailyStudyHours: 2,
+  });
 
   if (!candidateId) {
     return (
@@ -207,19 +56,42 @@ export default function DashboardPage() {
   return (
     <div className="page-container max-w-6xl space-y-10">
       {/* Header */}
-      <div>
-        <div className="inline-flex items-center gap-2 bg-gradient-to-r from-[#00d4ff]/10 to-[#39ff14]/10 border border-[#00d4ff]/20 text-[#00d4ff] text-[11px] font-black tracking-[0.2em] uppercase px-4 py-1.5 rounded-full mb-4">
-          <Sparkles size={13} className="text-[#39ff14]" />
-          Step 4 · Skill Gaps, 4-Week Roadmap &amp; Courses
+      <div className="flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <div className="inline-flex items-center gap-2 bg-gradient-to-r from-[#00d4ff]/10 to-[#39ff14]/10 border border-[#00d4ff]/20 text-[#00d4ff] text-[11px] font-black tracking-[0.2em] uppercase px-4 py-1.5 rounded-full mb-4">
+            <Sparkles size={13} className="text-[#39ff14]" />
+            Step 4 · Skill Gaps, 4-Week Roadmap &amp; Courses
+          </div>
+          <h1 className="text-3xl md:text-5xl font-black font-display text-gradient-animate">
+            Your Personalized Action Plan
+          </h1>
+          <p className="text-white/60 text-sm md:text-base mt-2">
+            {candidate?.name || "Candidate"} · Target Role:{" "}
+            <strong className="text-white">{candidate?.targetRole}</strong> · Domain:{" "}
+            <strong className="text-neon-cyan">{candidate?.domain}</strong>
+          </p>
         </div>
-        <h1 className="text-3xl md:text-5xl font-black font-display text-gradient-animate">
-          Your Personalized Action Plan
-        </h1>
-        <p className="text-white/60 text-sm md:text-base mt-2">
-          {candidate?.name || "Candidate"} · Target Role:{" "}
-          <strong className="text-white">{candidate?.targetRole}</strong> · Domain:{" "}
-          <strong className="text-neon-cyan">{candidate?.domain}</strong>
-        </p>
+
+        <div className="flex items-center gap-2.5">
+          {cacheStatus && !isLoading && (
+            <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[11px] font-bold bg-[#39ff14]/10 border border-[#39ff14]/25 text-[#39ff14]">
+              <Zap size={12} />
+              {cacheStatus === "cached-instant" || cacheStatus === "server-cached"
+                ? "Instant Cached Plan"
+                : "Freshly Generated"}
+            </span>
+          )}
+          <button
+            type="button"
+            disabled={isLoading}
+            onClick={retry}
+            className="btn-secondary !py-2 !px-3.5 !text-xs"
+            title="Regenerate roadmap & courses"
+          >
+            <RefreshCw size={13} className={isLoading ? "animate-spin" : ""} />
+            <span>Regenerate</span>
+          </button>
+        </div>
       </div>
 
       {/* Unified Stepper */}
@@ -235,33 +107,42 @@ export default function DashboardPage() {
         needsRevisionSkills={candidate?.needsRevisionSkills || []}
         missingSkills={candidate?.missingSkills || []}
         claimedSkills={candidate?.claimedSkills || []}
-        pillarScores={diagnosticResult?.pillarScores}
+        pillarScores={diagnosticResult?.pillarScores || candidate?.pillarScores}
       />
 
-      {/* 4-Week Roadmap & Daily Tracker */}
-      <RoadmapTimeline
-        weeks={roadmap || []}
-        completedTasks={completedTasks}
-        onToggleTask={toggleTaskComplete}
-      />
+      {/* Deterministic Loading Buffer / Error Retry OR Loaded Plan */}
+      {isLoading || error ? (
+        <RoadmapLoadingBuffer
+          bufferStage={bufferStage}
+          error={error}
+          onRetry={retry}
+        />
+      ) : (
+        <>
+          <RoadmapTimeline
+            weeks={roadmap}
+            completedTasks={completedTasks}
+            onToggleTask={toggleTaskComplete}
+          />
 
-      {/* Curated YouTube Playlists & Free Courses */}
-      <section className="space-y-6">
-        <div>
-          <p className="text-[11px] uppercase tracking-[0.2em] text-purple-300 font-bold mb-1">
-            Curated Courses to Close Your Skill Gaps
-          </p>
-          <h2 className="text-2xl md:text-3xl font-extrabold font-display text-white">
-            YouTube Playlists &amp; Free Courses
-          </h2>
-        </div>
+          <section className="space-y-6">
+            <div>
+              <p className="text-[11px] uppercase tracking-[0.2em] text-purple-300 font-bold mb-1">
+                Curated Courses to Close Your Skill Gaps
+              </p>
+              <h2 className="text-2xl md:text-3xl font-extrabold font-display text-white">
+                YouTube Playlists &amp; Free Courses
+              </h2>
+            </div>
 
-        <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-5">
-          {courses.map((course, idx) => (
-            <PlaylistCard key={course.id || idx} course={course} index={idx} />
-          ))}
-        </div>
-      </section>
+            <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-5">
+              {courses.map((course, idx) => (
+                <PlaylistCard key={course.id || idx} course={course} index={idx} />
+              ))}
+            </div>
+          </section>
+        </>
+      )}
 
       {/* Bridge CTA to Separate Feature: Job & Internship Portal */}
       <div className="aurora-card grain-card holo-border p-6 md:p-8 flex flex-wrap items-center justify-between gap-4">
@@ -273,7 +154,7 @@ export default function DashboardPage() {
             Ready to Explore Ranked Jobs &amp; Internships?
           </h3>
           <p className="text-sm text-white/60 mt-1">
-            Search curated Internships and Entry-Level Jobs ranked by % Match against your skills.
+            Search curated verified Internships and Entry-Level Jobs ranked by % Match against your skills.
           </p>
         </div>
 

@@ -45,6 +45,9 @@ const jobSchema = new mongoose.Schema(
     description: { type: String, required: true, trim: true },
     applyUrl: { type: String, required: true, trim: true },
     source: { type: String, default: 'Curated Portal', trim: true },
+    verifiedSource: { type: String, default: 'Verified Company Portal', trim: true },
+    postedAt: { type: Date, default: Date.now },
+    expiresAt: { type: Date, default: null },
     isActive: { type: Boolean, default: true },
   },
   { timestamps: true }

@@ -1,10 +1,12 @@
 'use strict';
 
-const path = require('path');
 const express = require('express');
 const cors = require('cors');
 const mongoose = require('mongoose');
 
+const { QUIZ_PASS_THRESHOLD } = require('./config/constants');
+const { getApiKeyManager } = require('./services/apiKeyManager');
+const { notFound, errorHandler } = require('./middleware/validateMiddleware');
 const documentRoutes = require('./routes/documentRoutes');
 const jobRoutes = require('./routes/jobRoutes');
 
@@ -27,11 +29,9 @@ app.use(
 
 app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ extended: true, limit: '10mb' }));
-app.use('/uploads', express.static(path.resolve(__dirname, '../uploads')));
 
 /**
- * Safely mounts team routes that may still be empty placeholder files on `main`
- * until Members 2, 3, and 4 merge their branches.
+ * Safely mounts route modules so partial checkouts or branch work stay non-blocking.
  */
 const mountOptionalRoute = (basePath, relativeModulePath) => {
   try {
@@ -46,62 +46,44 @@ const mountOptionalRoute = (basePath, relativeModulePath) => {
   return false;
 };
 
-app.use('/api/documents', documentRoutes);
-app.use('/api/jobs', jobRoutes);
-
 const mountedModules = {
   documents: true,
   jobs: true,
-  candidates: mountOptionalRoute('/api/candidates', './routes/candidateRoutes'),
-  diagnostic: mountOptionalRoute('/api/diagnostic', './routes/diagnosticRoutes'),
-  roadmap: mountOptionalRoute('/api', './routes/roadmapRoutes'),
+  candidates: false,
+  diagnostic: false,
+  roadmap: false,
+  chat: false,
 };
 
 app.get('/api/health', (_req, res) => {
   const dbReady = mongoose.connection.readyState === 1;
+  const geminiHealth = getApiKeyManager('GEMINI').getHealthSummary();
+  const youtubeHealth = getApiKeyManager('YOUTUBE').getHealthSummary();
+
   res.status(200).json({
     success: true,
     name: 'CareerBridge AI (career-coach) API',
     database: dbReady ? 'connected' : 'disconnected',
-    geminiConfigured: Boolean(
-      process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY !== 'your_gemini_api_key_here'
-    ),
+    geminiConfigured: geminiHealth.totalKeys > 0,
+    quizPassThreshold: QUIZ_PASS_THRESHOLD,
+    keyHealth: {
+      gemini: geminiHealth,
+      youtube: youtubeHealth,
+    },
     mountedModules,
     timestamp: new Date().toISOString(),
   });
 });
 
-app.use((_req, res) => {
-  res.status(404).json({
-    success: false,
-    error: 'Route not found.',
-  });
-});
+app.use('/api/documents', documentRoutes);
+app.use('/api/jobs', jobRoutes);
 
-app.use((err, _req, res, _next) => {
-  if (err.name === 'CastError') {
-    return res.status(400).json({
-      success: false,
-      error: `Invalid ${err.path || 'ID'} format.`,
-    });
-  }
+mountedModules.candidates = mountOptionalRoute('/api/candidates', './routes/candidateRoutes');
+mountedModules.diagnostic = mountOptionalRoute('/api/diagnostic', './routes/diagnosticRoutes');
+mountedModules.roadmap = mountOptionalRoute('/api', './routes/roadmapRoutes');
+mountedModules.chat = mountOptionalRoute('/api/chat', './routes/chatRoutes');
 
-  if (err.name === 'ValidationError') {
-    return res.status(400).json({
-      success: false,
-      error: err.message,
-    });
-  }
-
-  const statusCode = err.status || 500;
-  if (statusCode >= 500) {
-    console.error('Server Error:', err);
-  }
-
-  return res.status(statusCode).json({
-    success: false,
-    error: err.message || 'Internal Server Error',
-  });
-});
+app.use(notFound);
+app.use(errorHandler);
 
 module.exports = app;

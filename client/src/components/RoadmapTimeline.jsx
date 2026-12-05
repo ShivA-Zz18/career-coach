@@ -1,5 +1,5 @@
 import { motion } from "framer-motion";
-import { Calendar, CheckSquare, Square, Flame, Target } from "lucide-react";
+import { Calendar, CheckSquare, Square, Flame, Target, PlayCircle, ExternalLink } from "lucide-react";
 
 export default function RoadmapTimeline({
   weeks = [],
@@ -106,6 +106,36 @@ export default function RoadmapTimeline({
                     );
                   })}
                 </div>
+
+                {Array.isArray(weekObj.playlists) && weekObj.playlists.length > 0 && (
+                  <div className="mt-4 pt-3.5 border-t border-white/10 space-y-2">
+                    <p className="text-[10px] font-black uppercase tracking-[0.18em] text-pink-300 flex items-center gap-1.5">
+                      <PlayCircle size={13} className="text-pink-400" />
+                      Suggested YouTube Playlists
+                    </p>
+                    <div className="space-y-2">
+                      {weekObj.playlists.slice(0, 2).map((pl, pi) => (
+                        <a
+                          key={pl.playlistId || pl.url || pi}
+                          href={pl.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="flex items-center justify-between gap-2.5 p-2.5 rounded-xl bg-pink-500/[0.07] border border-pink-400/20 hover:border-pink-400/45 hover:bg-pink-500/[0.13] transition-all group/yt"
+                        >
+                          <div className="min-w-0">
+                            <p className="text-xs font-bold text-white group-hover/yt:text-pink-200 truncate">
+                              {pl.title}
+                            </p>
+                            <p className="text-[10px] text-white/55 truncate">
+                              YouTube Playlist · {pl.channelTitle || pl.channel || "Curated Track"}
+                            </p>
+                          </div>
+                          <ExternalLink size={13} className="text-pink-300 shrink-0" />
+                        </a>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
             </motion.div>
           );

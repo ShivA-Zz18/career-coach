@@ -1,8 +1,10 @@
 'use strict';
 
 const fs = require('fs');
+const zlib = require('zlib');
 const pdfParse = require('pdf-parse');
-const { GoogleGenerativeAI } = require('@google/generative-ai');
+const { normalizeSkill } = require('../config/constants');
+const { generateGeminiJson } = require('./geminiClient');
 
 /**
  * Canonical skill catalog with regex matchers for deterministic extraction.
@@ -84,12 +86,11 @@ const cleanBufferText = (text) => {
 };
 
 /**
- * Extracts and cleans text from a PDF file using `pdf-parse`.
- * @param {string} filePath
+ * Extracts and cleans text from a PDF Buffer using `pdf-parse`.
+ * @param {Buffer | Uint8Array} buffer
  * @returns {Promise<{ text: string, pageCount: number }>}
  */
-const extractPdfText = async (filePath) => {
-  const buffer = await fs.promises.readFile(filePath);
+const extractPdfTextFromBuffer = async (buffer) => {
   // Copy into a fresh Uint8Array so pooled Node Buffers don't misalign PDF.js byte offsets.
   const parsed = await pdfParse(new Uint8Array(buffer));
   const cleanedText = cleanBufferText(parsed.text);
@@ -106,6 +107,164 @@ const extractPdfText = async (filePath) => {
     text: cleanedText,
     pageCount: parsed.numpages || 1,
   };
+};
+
+/**
+ * Extracts and cleans text from a PDF file path using `pdf-parse`.
+ * @param {string} filePath
+ * @returns {Promise<{ text: string, pageCount: number }>}
+ */
+const extractPdfText = async (filePath) => {
+  const buffer = await fs.promises.readFile(filePath);
+  return extractPdfTextFromBuffer(buffer);
+};
+
+/**
+ * Decodes XML entities and strips WordprocessingML tags into readable plain text.
+ * @param {string} xml
+ * @returns {string}
+ */
+const xmlToPlainText = (xml) => {
+  if (!xml || typeof xml !== 'string') return '';
+  return xml
+    .replace(/<\/w:p>/gi, '\n')
+    .replace(/<w:(?:br|cr)[^>]*\/?>/gi, '\n')
+    .replace(/<w:tab[^>]*\/?>/gi, ' ')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&#(\d+);/g, (_m, dec) => String.fromCharCode(Number(dec)));
+};
+
+/**
+ * Extracts text from a `.docx` ZIP Buffer (`word/document.xml`) using Node's built-in `zlib`.
+ * @param {Buffer} buf
+ * @returns {{ text: string, pageCount: number }}
+ */
+const extractDocxTextFromBuffer = (buf) => {
+  const minPos = Math.max(0, buf.length - 65557);
+  let eocdPos = -1;
+  for (let i = buf.length - 22; i >= minPos; i--) {
+    if (buf.readUInt32LE(i) === 0x06054b50) {
+      eocdPos = i;
+      break;
+    }
+  }
+  if (eocdPos === -1) {
+    const err = new Error('Invalid or corrupted .docx archive.');
+    err.status = 400;
+    throw err;
+  }
+
+  const totalEntries = buf.readUInt16LE(eocdPos + 10);
+  let cdOffset = buf.readUInt32LE(eocdPos + 16);
+  const xmlSegments = [];
+
+  for (let idx = 0; idx < totalEntries && cdOffset + 46 <= buf.length; idx++) {
+    if (buf.readUInt32LE(cdOffset) !== 0x02014b50) break;
+    const compressionMethod = buf.readUInt16LE(cdOffset + 10);
+    const compressedSize = buf.readUInt32LE(cdOffset + 20);
+    const nameLen = buf.readUInt16LE(cdOffset + 28);
+    const extraLen = buf.readUInt16LE(cdOffset + 30);
+    const commentLen = buf.readUInt16LE(cdOffset + 32);
+    const localOffset = buf.readUInt32LE(cdOffset + 42);
+    const entryName = buf.toString('utf8', cdOffset + 46, cdOffset + 46 + nameLen);
+    cdOffset += 46 + nameLen + extraLen + commentLen;
+
+    if (/^word\/(?:document|header\d*|footer\d*)\.xml$/i.test(entryName)) {
+      if (localOffset + 30 > buf.length || buf.readUInt32LE(localOffset) !== 0x04034b50) continue;
+      const localNameLen = buf.readUInt16LE(localOffset + 26);
+      const localExtraLen = buf.readUInt16LE(localOffset + 28);
+      const dataStart = localOffset + 30 + localNameLen + localExtraLen;
+      const compressedData = buf.subarray(dataStart, dataStart + compressedSize);
+      const rawXml =
+        compressionMethod === 8
+          ? zlib.inflateRawSync(compressedData).toString('utf8')
+          : compressionMethod === 0
+          ? compressedData.toString('utf8')
+          : '';
+      if (rawXml) {
+        xmlSegments.push(xmlToPlainText(rawXml));
+      }
+    }
+  }
+
+  const cleanedText = cleanBufferText(xmlSegments.join('\n'));
+  if (cleanedText.length < 20) {
+    const err = new Error('Unable to extract readable text from this .docx file.');
+    err.status = 400;
+    throw err;
+  }
+
+  return { text: cleanedText, pageCount: 1 };
+};
+
+/**
+ * Extracts text from a `.docx` file path.
+ * @param {string} filePath
+ * @returns {Promise<{ text: string, pageCount: number }>}
+ */
+const extractDocxText = async (filePath) => {
+  const buf = await fs.promises.readFile(filePath);
+  return extractDocxTextFromBuffer(buf);
+};
+
+/**
+ * Unified resume text extractor from an in-memory Buffer supporting `.pdf`, `.docx`, `.txt`, and `.md`.
+ * @param {Buffer} buffer
+ * @param {string} [originalName='']
+ * @returns {Promise<{ text: string, pageCount: number }>}
+ */
+const extractResumeTextFromBuffer = async (buffer, originalName = '') => {
+  const lower = String(originalName).toLowerCase();
+  if (lower.endsWith('.docx')) {
+    return extractDocxTextFromBuffer(buffer);
+  }
+  if (lower.endsWith('.txt') || lower.endsWith('.md')) {
+    const cleanedText = cleanBufferText(Buffer.isBuffer(buffer) ? buffer.toString('utf8') : String(buffer || ''));
+    if (cleanedText.length < 20) {
+      const err = new Error('Uploaded text resume is too short (minimum 20 readable characters).');
+      err.status = 400;
+      throw err;
+    }
+    return { text: cleanedText, pageCount: 1 };
+  }
+  return extractPdfTextFromBuffer(buffer);
+};
+
+/**
+ * Unified resume text extractor from disk path supporting `.pdf`, `.docx`, `.txt`, and `.md` files.
+ * @param {string} filePath
+ * @param {string} [originalName='']
+ * @returns {Promise<{ text: string, pageCount: number }>}
+ */
+const extractResumeTextFromFile = async (filePath, originalName = '') => {
+  const buffer = await fs.promises.readFile(filePath);
+  return extractResumeTextFromBuffer(buffer, originalName || filePath);
+};
+
+/**
+ * Infers candidate experience level deterministically from resume text.
+ * @param {string} rawText
+ * @param {{ experience?: string[] }} [sections]
+ * @returns {string}
+ */
+const inferExperienceLevel = (rawText, sections = {}) => {
+  const yearsMatch = rawText.match(/(\d+)\+?\s*years?\s*(?:of\s*)?(?:experience|exp)/i);
+  if (yearsMatch) {
+    const years = Number(yearsMatch[1]);
+    if (years >= 3) return '3+ Years';
+    if (years >= 1) return '1-3 Years';
+    return '0-1 Years';
+  }
+  const expCount = Array.isArray(sections.experience) ? sections.experience.length : 0;
+  if (expCount >= 2 || /\bsoftware\s+engineer\b|\bfull\s+stack\s+developer\b/i.test(rawText)) {
+    return '0-1 Years';
+  }
+  return 'Fresher / Student';
 };
 
 /**
@@ -197,6 +356,7 @@ const extractDeterministicProfile = (rawText, { targetRole = '', domain = '', in
   }
 
   const sections = extractSections(rawText);
+  const experienceLevel = inferExperienceLevel(rawText, sections);
   const resolvedDomain =
     domain ||
     inferDomain(`${targetRole} ${interests.join(' ')} ${matchedSkills.join(' ')}`);
@@ -205,35 +365,23 @@ const extractDeterministicProfile = (rawText, { targetRole = '', domain = '', in
     name: plausibleName,
     email: emailMatch ? emailMatch[0].toLowerCase() : '',
     domain: resolvedDomain,
+    experienceLevel,
     education: sections.education,
     projects: sections.projects,
     experience: sections.experience,
     claimedSkills: [...new Set(matchedSkills)],
+    detectedSkills: [...new Set(matchedSkills)],
   };
 };
 
 /**
- * Uses Gemini JSON mode (when GEMINI_API_KEY is configured) to enrich extracted resume
+ * Uses Gemini JSON mode via shared geminiClient failover to enrich extracted resume
  * fields; falls back cleanly to deterministic extraction if unavailable.
  */
 const extractResumeProfile = async (rawText, metadata = {}) => {
   const fallbackProfile = extractDeterministicProfile(rawText, metadata);
-  const apiKey = process.env.GEMINI_API_KEY;
-
-  if (!apiKey || apiKey === 'your_gemini_api_key_here') {
-    return { ...fallbackProfile, extractionMethod: 'deterministic' };
-  }
 
   try {
-    const genAI = new GoogleGenerativeAI(apiKey);
-    const model = genAI.getGenerativeModel({
-      model: 'gemini-2.0-flash',
-      generationConfig: {
-        responseMimeType: 'application/json',
-        temperature: 0,
-      },
-    });
-
     const prompt = `You are a strict resume parser for CareerBridge AI.
 Extract factual fields from the resume text enclosed in triple quotes. Do NOT invent skills or credentials not present in the resume.
 
@@ -245,20 +393,19 @@ Return ONLY valid JSON with this exact shape:
   "name": "string",
   "email": "string",
   "domain": "AI/ML | Web Development | Data Science | Cybersecurity | Cloud | Software Engineering",
+  "experienceLevel": "Fresher / Student | 0-1 Years | 1-3 Years | 3+ Years",
   "education": ["concise education entries"],
   "projects": ["concise project titles/summaries"],
   "experience": ["concise internship/work entries"],
   "claimedSkills": ["normalized technical skills explicitly evidenced in resume"]
 }`;
 
-    const result = await model.generateContent(prompt);
-    const rawJson = result.response
-      .text()
-      .replace(/```json\s*/gi, '')
-      .replace(/```/g, '')
-      .trim();
+    const parsed = await generateGeminiJson({
+      prompt,
+      temperature: 0,
+      timeoutMessage: 'Gemini resume extraction timed out.',
+    });
 
-    const parsed = JSON.parse(rawJson);
     const mergedSkills = [
       ...new Set([
         ...(Array.isArray(parsed.claimedSkills) ? parsed.claimedSkills : []),
@@ -270,6 +417,7 @@ Return ONLY valid JSON with this exact shape:
       name: parsed.name?.trim() || fallbackProfile.name,
       email: parsed.email?.trim()?.toLowerCase() || fallbackProfile.email,
       domain: metadata.domain || parsed.domain || fallbackProfile.domain,
+      experienceLevel: parsed.experienceLevel?.trim() || fallbackProfile.experienceLevel,
       education:
         Array.isArray(parsed.education) && parsed.education.length > 0
           ? parsed.education
@@ -283,40 +431,13 @@ Return ONLY valid JSON with this exact shape:
           ? parsed.experience
           : fallbackProfile.experience,
       claimedSkills: mergedSkills,
+      detectedSkills: mergedSkills,
       extractionMethod: 'gemini+deterministic',
     };
   } catch (err) {
     console.warn(`Gemini resume enrichment unavailable (${err.message}); using deterministic extraction.`);
     return { ...fallbackProfile, extractionMethod: 'deterministic' };
   }
-};
-
-const SKILL_ALIASES = {
-  js: 'javascript',
-  es6: 'javascript',
-  ts: 'typescript',
-  reactjs: 'react',
-  'react.js': 'react',
-  nextjs: 'next.js',
-  nodejs: 'node.js',
-  node: 'node.js',
-  expressjs: 'express.js',
-  express: 'express.js',
-  mongo: 'mongodb',
-  mongoose: 'mongodb',
-  postgres: 'postgresql',
-  tailwind: 'tailwind css',
-  tailwindcss: 'tailwind css',
-  k8s: 'kubernetes',
-  ml: 'machine learning',
-  dsa: 'data structures & algorithms',
-  rest: 'rest apis',
-  'rest api': 'rest apis',
-};
-
-const normalizeSkillToken = (skill) => {
-  const cleaned = String(skill || '').trim().toLowerCase();
-  return SKILL_ALIASES[cleaned] || cleaned;
 };
 
 /**
@@ -360,9 +481,9 @@ const analyzeRequiredSkillsForRole = (claimedSkills = [], targetRole = '', domai
     .slice(0, 10)
     .map(([skill]) => skill);
 
-  const claimedNormalized = new Set(claimedSkills.map(normalizeSkillToken));
-  const matchedSkills = requiredSkills.filter((skill) => claimedNormalized.has(normalizeSkillToken(skill)));
-  const missingSkills = requiredSkills.filter((skill) => !claimedNormalized.has(normalizeSkillToken(skill)));
+  const claimedNormalized = new Set(claimedSkills.map(normalizeSkill));
+  const matchedSkills = requiredSkills.filter((skill) => claimedNormalized.has(normalizeSkill(skill)));
+  const missingSkills = requiredSkills.filter((skill) => !claimedNormalized.has(normalizeSkill(skill)));
 
   const readinessPercentage =
     requiredSkills.length > 0 ? Math.round((matchedSkills.length / requiredSkills.length) * 100) : 0;
@@ -379,7 +500,13 @@ const analyzeRequiredSkillsForRole = (claimedSkills = [], targetRole = '', domai
 
 module.exports = {
   cleanBufferText,
+  extractPdfTextFromBuffer,
+  extractDocxTextFromBuffer,
+  extractResumeTextFromBuffer,
   extractPdfText,
+  extractDocxText,
+  extractResumeTextFromFile,
+  inferExperienceLevel,
   extractResumeProfile,
   extractDeterministicProfile,
   analyzeRequiredSkillsForRole,

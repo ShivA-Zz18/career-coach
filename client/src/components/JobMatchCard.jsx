@@ -1,6 +1,6 @@
 import { useState, useCallback, useRef } from "react";
 import { motion } from "framer-motion";
-import { Briefcase, MapPin, Laptop, IndianRupee, ChevronRight, GraduationCap } from "lucide-react";
+import { Briefcase, MapPin, Laptop, IndianRupee, ChevronRight, GraduationCap, ShieldCheck, Clock } from "lucide-react";
 
 const SPRING_TRANSITION = { type: "spring", stiffness: 100, damping: 12 };
 
@@ -101,9 +101,21 @@ export default function JobMatchCard({ job, index = 0, showMatchScore = true }) 
         {/* Header */}
         <div className="flex justify-between items-start gap-4 mb-5">
           <div className="flex-1">
-            <p className="text-xs font-bold uppercase tracking-widest text-neon-cyan/80 mb-1">
-              {job.company} · {job.domain}
-            </p>
+            <div className="flex flex-wrap items-center gap-2 mb-1.5">
+              <p className="text-xs font-bold uppercase tracking-widest text-neon-cyan/80">
+                {job.company} · {job.domain}
+              </p>
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-[#39ff14]/10 border border-[#39ff14]/25 text-[#39ff14]">
+                <ShieldCheck size={11} />
+                {job.verifiedSource || job.source || "Verified Source"}
+              </span>
+              {job.recencyLabel && (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold bg-white/5 border border-white/10 text-white/60">
+                  <Clock size={10} />
+                  {job.recencyLabel}
+                </span>
+              )}
+            </div>
             <h3 className="text-xl md:text-2xl font-extrabold text-white mb-3 tracking-tight group-hover:text-[#00d4ff] transition-colors duration-300">
               {job.title}
             </h3>

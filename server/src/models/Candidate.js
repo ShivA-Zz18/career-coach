@@ -1,7 +1,14 @@
 const mongoose = require('mongoose');
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-const SKILL_FIELDS = ['claimedSkills', 'missingSkills', 'verifiedSkills', 'needsRevisionSkills'];
+const SKILL_FIELDS = [
+  'claimedSkills',
+  'missingSkills',
+  'verifiedSkills',
+  'needsRevisionSkills',
+  'detectedSkills',
+  'skillGaps',
+];
 
 /**
  * Trims, lowercases, drops empty values and de-duplicates a list of skills.
@@ -66,7 +73,21 @@ const roadmapStepSchema = new mongoose.Schema(
     title: { type: String },
     focusSkills: { type: [String] },
     tasks: { type: [String] },
-    goal: { type: String }
+    goal: { type: String },
+    recommendedPlaylists: {
+      type: [
+        new mongoose.Schema(
+          {
+            title: { type: String },
+            url: { type: String },
+            channelTitle: { type: String },
+            skill: { type: String },
+          },
+          { _id: false }
+        ),
+      ],
+      default: [],
+    },
   },
   { _id: false }
 );
@@ -98,11 +119,19 @@ const candidateSchema = new mongoose.Schema(
     },
     targetRole: { type: String, trim: true, required: true, maxlength: 100 },
     domain: { type: String, trim: true, default: 'Software Engineering', maxlength: 100 },
+    experienceLevel: { type: String, trim: true, default: 'Fresher / Student', maxlength: 60 },
     location: { type: String, trim: true, default: 'India', maxlength: 120 },
     interests: { type: [String], default: [], set: trimStringList },
     resumeText: { type: String, default: '', select: false },
     resumeFileName: { type: String, trim: true },
     resumeUrl: { type: String, trim: true, default: '' },
+    resumeAnalyzed: { type: Boolean, default: false },
+    quizPassed: { type: Boolean, default: false },
+    progressionState: {
+      type: String,
+      enum: ['LOCKED', 'RESUME_ANALYZED', 'QUIZ_PASSED'],
+      default: 'LOCKED'
+    },
     extractedProfile: {
       education: { type: [String], default: [] },
       projects: { type: [String], default: [] },
@@ -110,6 +139,8 @@ const candidateSchema = new mongoose.Schema(
       skills: { type: [String], default: [] }
     },
     requiredSkillsAnalysis: { type: mongoose.Schema.Types.Mixed, default: null },
+    detectedSkills: { type: [String], default: [] },
+    skillGaps: { type: [String], default: [] },
     claimedSkills: { type: [String], default: [] },
     missingSkills: { type: [String], default: [] },
     verifiedSkills: { type: [String], default: [] },
@@ -117,7 +148,11 @@ const candidateSchema = new mongoose.Schema(
     pillarScores: { type: pillarScoresSchema, default: () => ({}) },
     overallScore: { type: Number, default: 0, min: 0, max: 100 },
     latestAssessment: { type: mongoose.Schema.Types.ObjectId, ref: 'Assessment', default: null },
+    roadmapHash: { type: String, default: '' },
+    roadmapCachedPayload: { type: mongoose.Schema.Types.Mixed, default: null },
     roadmap: { type: [roadmapStepSchema], default: [] },
+    coursesHash: { type: String, default: '' },
+    coursesCachedPayload: { type: mongoose.Schema.Types.Mixed, default: null },
     courses: { type: [courseSchema], default: [] }
   },
   { timestamps: true }

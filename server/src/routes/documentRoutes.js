@@ -1,12 +1,15 @@
 'use strict';
 
 const express = require('express');
-const { getCandidateModel } = require('../config/db');
+const Candidate = require('../models/Candidate');
+const { PROGRESSION_STATES } = require('../config/constants');
 const Job = require('../models/Job');
 const { CURATED_JOBS } = require('../seed/jobsSeed');
 const { uploadResumePdf, cleanupFile } = require('../middleware/uploadMiddleware');
 const {
-  extractPdfText,
+  cleanBufferText,
+  extractResumeTextFromBuffer,
+  extractResumeTextFromFile,
   extractResumeProfile,
   analyzeRequiredSkillsForRole,
 } = require('../services/pdfScannerService');
@@ -46,34 +49,45 @@ const parseInterests = (rawInterests) => {
 
 /**
  * POST /api/documents/scan
- * Accepts PDF resume + targetRole + interests (+ optional name, email, domain, location),
- * extracts text via `pdf-parse`, extracts structured profile/skills, and creates a Candidate record.
+ * Accepts a resume file (.pdf, .docx, .txt, .md) OR manually pasted `resumeText`,
+ * extracts structured profile/skills/experienceLevel, initializes progression state
+ * (`RESUME_ANALYZED`), and creates a Candidate record.
  */
 router.post('/scan', uploadResumePdf, async (req, res, next) => {
   const uploadedFile = req.file;
 
   try {
-    if (!uploadedFile) {
+    const pastedText = cleanBufferText(req.body?.resumeText || '');
+    if (!uploadedFile && pastedText.length < 20) {
       return res.status(400).json({
         success: false,
-        error: 'Resume PDF file is required (form field: "resume").',
+        error: 'Upload a resume file (.pdf, .docx, .txt) or paste at least 20 characters of resume text.',
       });
     }
 
-    const targetRole = (req.body.targetRole || '').trim();
+    const targetRole = (req.body?.targetRole || '').trim();
     if (!targetRole) {
-      await cleanupFile(uploadedFile.path);
+      await cleanupFile(uploadedFile?.path);
       return res.status(400).json({
         success: false,
         error: 'targetRole is required.',
       });
     }
 
-    const interests = parseInterests(req.body.interests);
-    const requestedDomain = (req.body.domain || '').trim();
-    const location = (req.body.location || 'India').trim();
+    const interests = parseInterests(req.body?.interests);
+    const requestedDomain = (req.body?.domain || '').trim();
+    const location = (req.body?.location || 'India').trim();
 
-    const { text: resumeText, pageCount } = await extractPdfText(uploadedFile.path);
+    let resumeText = pastedText;
+    let pageCount = 1;
+    if (uploadedFile) {
+      const extracted = uploadedFile.buffer
+        ? await extractResumeTextFromBuffer(uploadedFile.buffer, uploadedFile.originalname)
+        : await extractResumeTextFromFile(uploadedFile.path, uploadedFile.originalname);
+      resumeText = extracted.text;
+      pageCount = extracted.pageCount;
+    }
+
     const profile = await extractResumeProfile(resumeText, {
       targetRole,
       domain: requestedDomain,
@@ -89,23 +103,28 @@ router.post('/scan', uploadResumePdf, async (req, res, next) => {
       jobsCorpus
     );
 
-    const Candidate = getCandidateModel();
     const candidate = await Candidate.create({
-      name: (req.body.name || '').trim() || profile.name,
-      email: (req.body.email || '').trim().toLowerCase() || profile.email,
+      name: (req.body?.name || '').trim() || profile.name,
+      email: (req.body?.email || '').trim().toLowerCase() || profile.email,
       targetRole,
       domain: profile.domain,
+      experienceLevel: profile.experienceLevel,
       interests,
       location,
       resumeText,
-      resumeFileName: uploadedFile.originalname,
-      resumeUrl: `/uploads/${uploadedFile.filename}`,
+      resumeFileName: uploadedFile ? uploadedFile.originalname : 'Manual Resume Paste',
+      resumeUrl: '',
+      resumeAnalyzed: true,
+      quizPassed: false,
+      progressionState: PROGRESSION_STATES.RESUME_ANALYZED,
       extractedProfile: {
         education: profile.education,
         projects: profile.projects,
         experience: profile.experience,
         skills: profile.claimedSkills,
       },
+      detectedSkills: profile.claimedSkills,
+      skillGaps: requiredSkillsAnalysis.missingSkills,
       claimedSkills: profile.claimedSkills,
       verifiedSkills: [],
       needsRevisionSkills: [],
@@ -118,18 +137,26 @@ router.post('/scan', uploadResumePdf, async (req, res, next) => {
       candidateId: candidate._id,
       pageCount,
       extractionMethod: profile.extractionMethod,
+      progression: {
+        state: PROGRESSION_STATES.RESUME_ANALYZED,
+        resumeAnalyzed: true,
+        quizPassed: false,
+      },
       requiredSkillsAnalysis,
       extractedProfile: {
         name: candidate.name,
         email: candidate.email,
         targetRole: candidate.targetRole,
         domain: candidate.domain,
+        experienceLevel: candidate.experienceLevel,
         interests: candidate.interests,
         location: candidate.location,
         education: profile.education,
         projects: profile.projects,
         experience: profile.experience,
         claimedSkills: profile.claimedSkills,
+        detectedSkills: profile.claimedSkills,
+        skillGaps: requiredSkillsAnalysis.missingSkills,
       },
       candidate,
     });

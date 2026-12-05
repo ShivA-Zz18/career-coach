@@ -1,28 +1,43 @@
 import { useState } from "react";
 import { useNavigate, useLocation } from "react-router-dom";
 import { motion, AnimatePresence } from "framer-motion";
-import { Compass, Briefcase, Menu, X, RotateCcw, Sparkles } from "lucide-react";
+import { Compass, Briefcase, Menu, X, RotateCcw, Sparkles, Lock, Map } from "lucide-react";
 import { useCandidate } from "../context/CandidateContext.jsx";
+import { useProgressionStore } from "../hooks/useProgressionStore.js";
 
 const spring = { type: "spring", stiffness: 260, damping: 20 };
-
-const navItems = [
-  { key: "coach", label: "Career Coach", icon: Compass, path: "/" },
-  { key: "jobs", label: "Job & Internship Portal", icon: Briefcase, path: "/jobs" },
-];
 
 export default function Navbar() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const navigate = useNavigate();
   const location = useLocation();
   const { candidate, resetSession } = useCandidate();
+  const { roadmapUnlocked, lockReason } = useProgressionStore();
 
   const isJobsRoute = location.pathname.startsWith("/jobs");
-  const activeKey = isJobsRoute ? "jobs" : "coach";
+  const isRoadmapRoute =
+    location.pathname.startsWith("/dashboard") || location.pathname.startsWith("/roadmap");
+  const activeKey = isJobsRoute ? "jobs" : isRoadmapRoute ? "roadmap" : "coach";
 
-  const handleNavClick = (path) => {
+  const navItems = [
+    { key: "coach", label: "Career Coach", icon: Compass, path: "/", locked: false },
+    {
+      key: "roadmap",
+      label: "Roadmap",
+      icon: roadmapUnlocked ? Map : Lock,
+      path: "/roadmap",
+      locked: !roadmapUnlocked,
+      tooltip: roadmapUnlocked
+        ? "Unlocked — view your 4-week plan & courses"
+        : lockReason || "Locked — pass the skill quiz (60%+) to unlock",
+    },
+    { key: "jobs", label: "Job & Internship Portal", icon: Briefcase, path: "/jobs", locked: false },
+  ];
+
+  const handleNavClick = (item) => {
+    if (item.locked) return;
     setMobileMenuOpen(false);
-    navigate(path);
+    navigate(item.path);
   };
 
   return (
@@ -40,7 +55,10 @@ export default function Navbar() {
         {/* Brand Logo */}
         <div
           className="flex items-center gap-3 cursor-pointer select-none"
-          onClick={() => handleNavClick("/")}
+          onClick={() => {
+            setMobileMenuOpen(false);
+            navigate("/");
+          }}
         >
           <motion.div
             whileHover={{ rotate: 15, scale: 1.1 }}
@@ -60,7 +78,7 @@ export default function Navbar() {
           </div>
         </div>
 
-        {/* Desktop Nav Items: 2 Core Features */}
+        {/* Desktop Nav Items */}
         <div className="hidden md:flex items-center gap-2 ml-4">
           {navItems.map((item) => {
             const Icon = item.icon;
@@ -68,14 +86,21 @@ export default function Navbar() {
             return (
               <motion.button
                 key={item.key}
-                onClick={() => handleNavClick(item.path)}
-                whileHover={{ scale: 1.05 }}
-                whileTap={{ scale: 0.95 }}
-                className={`relative flex items-center gap-2 px-5 py-2 rounded-full text-xs font-semibold tracking-wide transition-all ${
-                  isActive ? "text-neon-cyan" : "text-muted-60 hover:text-foreground"
+                type="button"
+                disabled={item.locked}
+                title={item.tooltip || item.label}
+                onClick={() => handleNavClick(item)}
+                whileHover={item.locked ? undefined : { scale: 1.05 }}
+                whileTap={item.locked ? undefined : { scale: 0.95 }}
+                className={`relative flex items-center gap-2 px-4 py-2 rounded-full text-xs font-semibold tracking-wide transition-all ${
+                  item.locked
+                    ? "text-white/35 cursor-not-allowed border border-white/10 bg-white/[0.02]"
+                    : isActive
+                    ? "text-neon-cyan"
+                    : "text-muted-60 hover:text-foreground"
                 }`}
               >
-                {isActive && (
+                {isActive && !item.locked && (
                   <motion.div
                     layoutId="nav-active"
                     className="absolute inset-0 rounded-full bg-neon-cyan/[0.1] border border-neon-cyan/25"
@@ -86,8 +111,16 @@ export default function Navbar() {
                     transition={spring}
                   />
                 )}
-                <Icon size={14} className="relative" />
+                <Icon
+                  size={14}
+                  className={`relative ${item.locked ? "text-[#ffaa00]/75" : ""}`}
+                />
                 <span className="relative whitespace-nowrap">{item.label}</span>
+                {item.locked && (
+                  <span className="relative px-1.5 py-0.5 rounded text-[9px] font-black uppercase tracking-wider bg-[#ffaa00]/15 text-[#ffaa00] border border-[#ffaa00]/25">
+                    Locked
+                  </span>
+                )}
               </motion.button>
             );
           })}
@@ -140,15 +173,25 @@ export default function Navbar() {
                 return (
                   <button
                     key={item.key}
-                    onClick={() => handleNavClick(item.path)}
-                    className={`flex items-center gap-3 w-full text-left px-4 py-3 rounded-xl text-sm font-medium transition-colors ${
-                      isActive
+                    type="button"
+                    disabled={item.locked}
+                    title={item.tooltip || item.label}
+                    onClick={() => handleNavClick(item)}
+                    className={`flex items-center justify-between w-full text-left px-4 py-3 rounded-xl text-sm font-medium transition-colors ${
+                      item.locked
+                        ? "text-white/35 bg-white/[0.02] border border-white/5 cursor-not-allowed"
+                        : isActive
                         ? "bg-neon-cyan/10 text-neon-cyan border border-neon-cyan/20"
                         : "text-muted-60 hover:bg-white/5 hover:text-foreground"
                     }`}
                   >
-                    <Icon size={16} />
-                    {item.label}
+                    <span className="flex items-center gap-3">
+                      <Icon size={16} className={item.locked ? "text-[#ffaa00]/75" : ""} />
+                      {item.label}
+                    </span>
+                    {item.locked && (
+                      <span className="text-[10px] font-bold uppercase text-[#ffaa00]">Locked</span>
+                    )}
                   </button>
                 );
               })}

@@ -1,5 +1,10 @@
-import { createContext, useContext, useState, useEffect, useCallback } from "react";
+import { createContext, useContext, useState, useEffect, useCallback, useMemo } from "react";
 import { getCandidateReport } from "../services/api.js";
+import {
+  deriveProgression,
+  savePersistedProgression,
+  clearPersistedProgression,
+} from "../config/progression.js";
 
 const CandidateContext = createContext(null);
 
@@ -39,6 +44,11 @@ export function CandidateProvider({ children }) {
     }
   });
 
+  const progression = useMemo(
+    () => deriveProgression({ candidateId, candidate, diagnosticResult }),
+    [candidateId, candidate, diagnosticResult]
+  );
+
   useEffect(() => {
     if (candidateId) {
       localStorage.setItem(STORAGE_CANDIDATE_ID, candidateId);
@@ -64,6 +74,12 @@ export function CandidateProvider({ children }) {
   }, [diagnosticResult]);
 
   useEffect(() => {
+    if (candidateId && candidate) {
+      savePersistedProgression(candidateId, progression);
+    }
+  }, [candidateId, candidate, progression]);
+
+  useEffect(() => {
     localStorage.setItem(STORAGE_COMPLETED_TASKS, JSON.stringify(completedTasks));
   }, [completedTasks]);
 
@@ -74,33 +90,74 @@ export function CandidateProvider({ children }) {
     setCandidate(candidateObj);
   }, []);
 
-  const refreshCandidate = useCallback(async (id = candidateId) => {
-    if (!id) return null;
-    try {
-      const res = await getCandidateReport(id);
-      const payload = res.data?.data || res.data;
-      if (payload?.candidate && payload?.skills) {
-        const merged = {
-          ...candidate,
-          ...payload.candidate,
-          _id: payload.candidate.id || payload.candidate._id || id,
-          ...payload.skills,
-          roadmap: payload.roadmap || [],
-          courses: payload.courses || [],
-        };
-        setCandidate(merged);
-        return merged;
+  const refreshCandidate = useCallback(
+    async (id = candidateId, config = {}) => {
+      if (!id) return null;
+      try {
+        const res = await getCandidateReport(id, config);
+        const payload = res.data?.data || res.data;
+        if (payload?.candidate && payload?.skills) {
+          const merged = {
+            ...candidate,
+            ...payload.candidate,
+            _id: payload.candidate.id || payload.candidate._id || id,
+            ...payload.skills,
+            roadmap: payload.roadmap || [],
+            courses: payload.courses || [],
+          };
+          setCandidate(merged);
+
+          if (payload.quiz?.status === "evaluated") {
+            setDiagnosticResult((prev) => ({
+              ...prev,
+              readinessScore: payload.quiz.readinessScore,
+              overallScore: payload.quiz.overallScore,
+              quizPassed: payload.quiz.quizPassed,
+              passThreshold: payload.quiz.passThreshold,
+              pillarScores: payload.quiz.pillarScores,
+              verifiedSkills: payload.skills.verifiedSkills,
+              needsRevisionSkills: payload.skills.needsRevisionSkills,
+              missingSkills: payload.skills.missingSkills,
+              questionReview: payload.quiz.questionReview || prev?.questionReview || [],
+            }));
+          }
+          return merged;
+        }
+        const data = res.data?.candidate || payload;
+        if (data && typeof data === "object") {
+          setCandidate(data);
+          return data;
+        }
+      } catch {
+        // Endpoint unavailable or aborted; keep snapshot.
       }
-      const data = res.data?.candidate || payload;
-      if (data && typeof data === "object") {
-        setCandidate(data);
-        return data;
-      }
-    } catch {
-      // Endpoint unavailable; keep snapshot.
+      return null;
+    },
+    [candidateId, candidate]
+  );
+
+  // Sync DB progression state on initial load if candidateId exists
+  useEffect(() => {
+    if (!candidateId) return;
+    const controller = new AbortController();
+    refreshCandidate(candidateId, { signal: controller.signal });
+    return () => controller.abort();
+  }, [candidateId]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const clearDiagnosticForRetake = useCallback(() => {
+    setDiagnosticResult(null);
+    localStorage.removeItem(STORAGE_DIAGNOSTIC_RESULT);
+    setRoadmap(null);
+    setCourses([]);
+    if (candidate) {
+      const updated = {
+        ...candidate,
+        quizPassed: false,
+        progressionState: "RESUME_ANALYZED",
+      };
+      setCandidate(updated);
     }
-    return null;
-  }, [candidateId, candidate]);
+  }, [candidate]);
 
   const toggleTaskComplete = useCallback((taskKey) => {
     setCompletedTasks((prev) =>
@@ -109,6 +166,7 @@ export function CandidateProvider({ children }) {
   }, []);
 
   const resetSession = useCallback(() => {
+    if (candidateId) clearPersistedProgression(candidateId);
     setCandidateId("");
     setCandidate(null);
     setDiagnosticResult(null);
@@ -119,7 +177,7 @@ export function CandidateProvider({ children }) {
     localStorage.removeItem(STORAGE_CANDIDATE_SNAPSHOT);
     localStorage.removeItem(STORAGE_DIAGNOSTIC_RESULT);
     localStorage.removeItem(STORAGE_COMPLETED_TASKS);
-  }, []);
+  }, [candidateId]);
 
   return (
     <CandidateContext.Provider
@@ -127,6 +185,7 @@ export function CandidateProvider({ children }) {
         candidateId,
         candidate,
         diagnosticResult,
+        progression,
         roadmap,
         courses,
         completedTasks,
@@ -136,6 +195,7 @@ export function CandidateProvider({ children }) {
         setDiagnosticResult,
         setRoadmap,
         setCourses,
+        clearDiagnosticForRetake,
         toggleTaskComplete,
         refreshCandidate,
         resetSession,

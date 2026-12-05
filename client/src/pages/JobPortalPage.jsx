@@ -1,19 +1,11 @@
 import { useState, useEffect, useCallback } from "react";
 import { useNavigate } from "react-router-dom";
 import { motion } from "framer-motion";
-import { Search, Briefcase, GraduationCap, Layers, Sparkles, ArrowRight } from "lucide-react";
+import { Search, Briefcase, GraduationCap, Layers, Sparkles, ArrowRight, RotateCcw, ShieldCheck } from "lucide-react";
 import { getAllJobs, getMatchedJobs } from "../services/api.js";
+import { CAREER_DOMAINS as DOMAINS } from "../config/progression.js";
 import { useCandidate } from "../context/CandidateContext.jsx";
 import JobMatchCard from "../components/JobMatchCard.jsx";
-
-const DOMAINS = [
-  "Web Development",
-  "AI/ML",
-  "Data Science",
-  "Cybersecurity",
-  "Cloud",
-  "Software Engineering",
-];
 
 function JobsLoader() {
   return (
@@ -91,6 +83,7 @@ export default function JobPortalPage() {
   const [debouncedSearch, setDebouncedSearch] = useState("");
   const [debouncedLocation, setDebouncedLocation] = useState("");
   const [jobs, setJobs] = useState([]);
+  const [verificationSummary, setVerificationSummary] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
 
@@ -119,6 +112,7 @@ export default function JobPortalPage() {
           : await getAllJobs(params);
 
         setJobs(res.data?.jobs || []);
+        setVerificationSummary(res.data?.verificationSummary || null);
       } catch (err) {
         setError(err.response?.data?.error || "Failed to load jobs and internships.");
       } finally {
@@ -131,6 +125,20 @@ export default function JobPortalPage() {
   useEffect(() => {
     fetchPortalOpportunities();
   }, [fetchPortalOpportunities]);
+
+  const handleResetFilters = () => {
+    setOpportunityType("");
+    setSearch("");
+    setDomain("");
+    setLocationScope("");
+    setLocation("");
+    setDebouncedSearch("");
+    setDebouncedLocation("");
+  };
+
+  const hasActiveFilters = Boolean(
+    opportunityType || search || domain || locationScope || location
+  );
 
   const OPPORTUNITY_TABS = [
     { value: "", label: "All Opportunities", icon: Layers },
@@ -269,20 +277,27 @@ export default function JobPortalPage() {
 
       {/* Results Count */}
       {!loading && !error && (
-        <div className="flex items-center gap-3 px-2 border-b border-white/5 pb-4">
-          <span className="flex items-center justify-center bg-[#00d4ff]/20 text-[#00d4ff] font-black text-lg w-9 h-9 rounded-xl">
-            {jobs.length}
-          </span>
-          <span className="text-sm text-white/60">
-            curated{" "}
-            <strong className="text-white">
-              {opportunityType === "Internship"
-                ? "internships"
-                : opportunityType === "Entry-Level"
-                ? "entry-level jobs"
-                : "jobs & internships"}
-            </strong>{" "}
-            found
+        <div className="flex flex-wrap items-center justify-between gap-3 px-2 border-b border-white/5 pb-4">
+          <div className="flex items-center gap-3">
+            <span className="flex items-center justify-center bg-[#00d4ff]/20 text-[#00d4ff] font-black text-lg w-9 h-9 rounded-xl">
+              {jobs.length}
+            </span>
+            <span className="text-sm text-white/60">
+              verified{" "}
+              <strong className="text-white">
+                {opportunityType === "Internship"
+                  ? "internships"
+                  : opportunityType === "Entry-Level"
+                  ? "entry-level jobs"
+                  : "jobs & internships"}
+              </strong>{" "}
+              found
+            </span>
+          </div>
+
+          <span className="inline-flex items-center gap-1.5 text-[11px] font-bold text-[#39ff14]/90 bg-[#39ff14]/10 border border-[#39ff14]/20 px-3 py-1 rounded-full">
+            <ShieldCheck size={13} />
+            Anti-Spam &amp; Dead-Link Verified
           </span>
         </div>
       )}
@@ -291,22 +306,49 @@ export default function JobPortalPage() {
       {loading ? (
         <JobsLoader />
       ) : jobs.length === 0 ? (
-        <div className="aurora-card p-12 text-center">
-          <p className="text-xl font-bold text-white mb-2">No matching opportunities found</p>
-          <p className="text-sm text-white/55">
-            Try clearing the city or domain filter to view all 20 curated jobs and internships.
+        <div className="aurora-card p-10 text-center space-y-4">
+          <p className="text-xl font-bold text-white">No verified listings match these exact filters</p>
+          <p className="text-sm text-white/65 max-w-lg mx-auto">
+            {verificationSummary?.notice ||
+              "Showing verified listings only; broaden your location or role filters to see more matches."}
           </p>
+          {hasActiveFilters && (
+            <button type="button" onClick={handleResetFilters} className="btn-primary">
+              <RotateCcw size={15} />
+              <span>Reset All Filters</span>
+            </button>
+          )}
         </div>
       ) : (
-        <div className="grid lg:grid-cols-2 gap-6">
-          {jobs.map((job, idx) => (
-            <JobMatchCard
-              key={job._id || idx}
-              job={job}
-              index={idx}
-              showMatchScore={Boolean(candidateId)}
-            />
-          ))}
+        <div className="space-y-6">
+          {verificationSummary?.sparseResults && (
+            <div className="p-4 rounded-xl bg-neon-cyan/10 border border-neon-cyan/25 flex flex-wrap items-center justify-between gap-3 text-xs md:text-sm text-neon-cyan">
+              <span>
+                {verificationSummary.notice ||
+                  "Showing verified listings only; broaden your location or role filters to see more matches."}
+              </span>
+              {hasActiveFilters && (
+                <button
+                  type="button"
+                  onClick={handleResetFilters}
+                  className="btn-secondary !py-1.5 !px-3 !text-xs"
+                >
+                  <RotateCcw size={13} /> Reset Filters
+                </button>
+              )}
+            </div>
+          )}
+
+          <div className="grid lg:grid-cols-2 gap-6">
+            {jobs.map((job, idx) => (
+              <JobMatchCard
+                key={job._id || idx}
+                job={job}
+                index={idx}
+                showMatchScore={Boolean(candidateId)}
+              />
+            ))}
+          </div>
         </div>
       )}
     </div>

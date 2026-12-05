@@ -4,83 +4,16 @@ const express = require('express');
 const mongoose = require('mongoose');
 const NodeCache = require('node-cache');
 const Job = require('../models/Job');
-const { getCandidateModel } = require('../config/db');
+const Candidate = require('../models/Candidate');
 const { seedJobs } = require('../seed/jobsSeed');
+const { verifyAndRankJobs } = require('../services/jobVerifierService');
 
 const router = express.Router();
 
-/** In-memory cache for job matches (10 minute TTL, cleared on re-seed). */
+/** In-memory cache for verified job matches (10 minute TTL, cleared on re-seed). */
 const jobMatchCache = new NodeCache({ stdTTL: 600 });
 
-const SKILL_ALIASES = {
-  js: 'javascript',
-  es6: 'javascript',
-  ts: 'typescript',
-  reactjs: 'react',
-  'react.js': 'react',
-  nextjs: 'next.js',
-  nodejs: 'node.js',
-  node: 'node.js',
-  expressjs: 'express.js',
-  express: 'express.js',
-  mongo: 'mongodb',
-  mongoose: 'mongodb',
-  postgres: 'postgresql',
-  tailwind: 'tailwind css',
-  tailwindcss: 'tailwind css',
-  html5: 'html',
-  css3: 'css',
-  k8s: 'kubernetes',
-  ml: 'machine learning',
-  sklearn: 'machine learning',
-  'scikit-learn': 'machine learning',
-  dsa: 'data structures & algorithms',
-  'data structures': 'data structures & algorithms',
-  rest: 'rest apis',
-  restful: 'rest apis',
-  'rest api': 'rest apis',
-  powerbi: 'power bi',
-  'cyber security': 'cybersecurity',
-};
-
 const DAKSHINA_KANNADA_LOCALITIES = ['moodbidri', 'mangalore', 'mangaluru', 'udupi', 'dakshina kannada'];
-
-const normalizeSkill = (skill) => {
-  const cleaned = String(skill || '').trim().toLowerCase();
-  return SKILL_ALIASES[cleaned] || cleaned;
-};
-
-/**
- * Computes percentage match (0-100) between a skill set and a job's required & preferred skills.
- */
-const calculateSkillMatch = (candidateSkills, job) => {
-  const normalizedSet = new Set((candidateSkills || []).map(normalizeSkill).filter(Boolean));
-  const required = job.requiredSkills || [];
-  const preferred = job.preferredSkills || [];
-
-  const matchedRequired = required.filter((skill) => normalizedSet.has(normalizeSkill(skill)));
-  const missingRequired = required.filter((skill) => !normalizedSet.has(normalizeSkill(skill)));
-  const matchedPreferred = preferred.filter((skill) => normalizedSet.has(normalizeSkill(skill)));
-
-  if (normalizedSet.size === 0 || required.length === 0) {
-    return {
-      percentage: 0,
-      matchedSkills: [],
-      missingSkills: required,
-    };
-  }
-
-  const requiredRatio = matchedRequired.length / required.length;
-  const preferredRatio = preferred.length > 0 ? matchedPreferred.length / preferred.length : 0;
-  const weightedScore =
-    preferred.length > 0 ? requiredRatio * 80 + preferredRatio * 20 : requiredRatio * 100;
-
-  return {
-    percentage: Math.round(weightedScore),
-    matchedSkills: [...matchedRequired, ...matchedPreferred],
-    missingSkills: missingRequired,
-  };
-};
 
 /**
  * Builds a MongoDB query from optional job search filters.
@@ -127,17 +60,20 @@ const buildJobFilter = (query) => {
 
 /**
  * GET /api/jobs
- * Lists curated internships and entry-level jobs with optional filters.
+ * Lists verified curated internships and entry-level jobs with Stages 1–4 filtering.
  */
 router.get('/', async (req, res, next) => {
   try {
     await seedJobs({ onlyIfEmpty: true });
     const filter = buildJobFilter(req.query);
-    const jobs = await Job.find(filter).sort({ createdAt: -1 }).lean();
+    const rawJobs = await Job.find(filter).sort({ createdAt: -1 }).lean();
+
+    const { jobs, verificationSummary } = verifyAndRankJobs(rawJobs);
 
     return res.status(200).json({
       success: true,
       count: jobs.length,
+      verificationSummary,
       jobs,
     });
   } catch (err) {
@@ -165,8 +101,8 @@ router.post('/seed', async (_req, res, next) => {
 
 /**
  * GET /api/jobs/match/:candidateId
- * Ranks curated internships & entry-level jobs by % Match against `verifiedSkills`
- * (also returns `claimedMatchPercentage` as a secondary signal when verifiedSkills is empty).
+ * Runs the 4-stage anti-spam verification pipeline and ranks listings by verified skills,
+ * detected skills, and targetRole relevance.
  */
 router.get('/match/:candidateId', async (req, res, next) => {
   try {
@@ -178,16 +114,6 @@ router.get('/match/:candidateId', async (req, res, next) => {
       });
     }
 
-    const cacheKey = `match_${candidateId}_${JSON.stringify(req.query)}`;
-    const cached = jobMatchCache.get(cacheKey);
-    if (cached) {
-      return res.status(200).json({
-        ...cached,
-        source: 'cache',
-      });
-    }
-
-    const Candidate = getCandidateModel();
     const candidate = await Candidate.findById(candidateId).lean();
     if (!candidate) {
       return res.status(404).json({
@@ -196,37 +122,31 @@ router.get('/match/:candidateId', async (req, res, next) => {
       });
     }
 
-    await seedJobs({ onlyIfEmpty: true });
-    const filter = buildJobFilter(req.query);
-    const jobs = await Job.find(filter).lean();
-
     const verifiedSkills = Array.isArray(candidate.verifiedSkills) ? candidate.verifiedSkills : [];
     const claimedSkills = Array.isArray(candidate.claimedSkills) ? candidate.claimedSkills : [];
+    const detectedSkills =
+      Array.isArray(candidate.detectedSkills) && candidate.detectedSkills.length > 0
+        ? candidate.detectedSkills
+        : claimedSkills;
 
-    const rankedJobs = jobs.map((job) => {
-      const verifiedMatch = calculateSkillMatch(verifiedSkills, job);
-      const claimedMatch = calculateSkillMatch(claimedSkills, job);
-      const domainMatch =
-        candidate.domain && job.domain.toLowerCase() === candidate.domain.toLowerCase();
+    const cacheKey = `match_${candidateId}_${verifiedSkills.join('|')}_${detectedSkills.join('|')}_${JSON.stringify(req.query)}`;
+    const cached = jobMatchCache.get(cacheKey);
+    if (cached) {
+      return res.status(200).json({
+        ...cached,
+        source: 'cache',
+      });
+    }
 
-      return {
-        ...job,
-        matchPercentage: verifiedMatch.percentage,
-        claimedMatchPercentage: claimedMatch.percentage,
-        matchedSkills: verifiedMatch.matchedSkills,
-        missingRequiredSkills: verifiedMatch.missingSkills,
-        domainMatch,
-      };
-    });
+    await seedJobs({ onlyIfEmpty: true });
+    const filter = buildJobFilter(req.query);
+    const rawJobs = await Job.find(filter).lean();
 
-    rankedJobs.sort((a, b) => {
-      if (b.matchPercentage !== a.matchPercentage) {
-        return b.matchPercentage - a.matchPercentage;
-      }
-      if (b.claimedMatchPercentage !== a.claimedMatchPercentage) {
-        return b.claimedMatchPercentage - a.claimedMatchPercentage;
-      }
-      return Number(b.domainMatch) - Number(a.domainMatch);
+    const { jobs: rankedJobs, verificationSummary } = verifyAndRankJobs(rawJobs, {
+      verifiedSkills,
+      detectedSkills,
+      targetRole: candidate.targetRole,
+      domain: candidate.domain,
     });
 
     const limit = Number.parseInt(req.query.limit, 10);
@@ -241,9 +161,16 @@ router.get('/match/:candidateId', async (req, res, next) => {
       matchBasis: 'verifiedSkills',
       verifiedSkills,
       claimedSkills,
+      detectedSkills,
       count: finalJobs.length,
       internshipsCount: finalJobs.filter((j) => j.opportunityType === 'Internship').length,
       entryLevelCount: finalJobs.filter((j) => j.opportunityType === 'Entry-Level').length,
+      verificationSummary: {
+        ...verificationSummary,
+        verifiedCount: finalJobs.length,
+        sparseResults: finalJobs.length > 0 && finalJobs.length < 3,
+        emptyResults: finalJobs.length === 0,
+      },
       jobs: finalJobs,
     };
 

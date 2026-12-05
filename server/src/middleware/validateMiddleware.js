@@ -1,10 +1,12 @@
 const mongoose = require('mongoose');
 
 const OBJECT_ID_REGEX = /^[a-fA-F0-9]{24}$/;
-const PATCH_ALLOWED_KEYS = ['targetRole', 'interests'];
+const PATCH_ALLOWED_KEYS = ['targetRole', 'interests', 'claimedSkills'];
 const MAX_TARGET_ROLE_LENGTH = 100;
 const MAX_INTERESTS = 20;
 const MAX_INTEREST_LENGTH = 50;
+const MAX_SKILLS = 50;
+const MAX_SKILL_LENGTH = 60;
 
 /**
  * Checks that a value is a usable plain object (never an array).
@@ -97,10 +99,10 @@ function validateCandidatePatch(req, res, next) {
     const keys = Array.from(new Set([...Object.keys(body), ...Object.getOwnPropertyNames(body)]));
     const disallowed = keys.filter((key) => !PATCH_ALLOWED_KEYS.includes(key));
     if (disallowed.length > 0) {
-      return fail(res, 400, `Disallowed fields: ${disallowed.join(', ')}. Only targetRole and interests can be updated`);
+      return fail(res, 400, `Disallowed fields: ${disallowed.join(', ')}. Only targetRole, interests, and claimedSkills can be updated`);
     }
     if (keys.length === 0) {
-      return fail(res, 400, 'At least one of targetRole or interests is required');
+      return fail(res, 400, 'At least one of targetRole, interests, or claimedSkills is required');
     }
 
     const cleanBody = {};
@@ -147,6 +149,32 @@ function validateCandidatePatch(req, res, next) {
       cleanBody.interests = interests;
     }
 
+    if (Object.prototype.hasOwnProperty.call(body, 'claimedSkills')) {
+      const rawSkills = body.claimedSkills;
+      if (!Array.isArray(rawSkills)) {
+        return fail(res, 400, 'claimedSkills must be an array of strings');
+      }
+      if (rawSkills.length > MAX_SKILLS) {
+        return fail(res, 400, `claimedSkills cannot contain more than ${MAX_SKILLS} items`);
+      }
+      const normalized = [];
+      const seen = new Set();
+      for (const item of rawSkills) {
+        if (typeof item !== 'string') return fail(res, 400, 'claimedSkills must contain only strings');
+        const skill = item.trim();
+        if (!skill) continue;
+        if (skill.length > MAX_SKILL_LENGTH) {
+          return fail(res, 400, `Each skill cannot exceed ${MAX_SKILL_LENGTH} characters`);
+        }
+        const key = skill.toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        normalized.push(skill);
+      }
+      cleanBody.claimedSkills = normalized;
+      cleanBody.detectedSkills = normalized;
+    }
+
     req.cleanBody = cleanBody;
     return next();
   } catch (error) {
@@ -163,11 +191,12 @@ function validateCandidatePatch(req, res, next) {
 function notFound(req, res) {
   const method = typeof req.method === 'string' ? req.method : 'UNKNOWN';
   const url = typeof req.originalUrl === 'string' ? req.originalUrl : '';
-  res.status(404).json({ success: false, message: `Route not found: ${method} ${url}` });
+  const message = `Route not found: ${method} ${url}`;
+  res.status(404).json({ success: false, error: message, message });
 }
 
 /**
- * Central error handler producing the shared error envelope.
+ * Central error handler producing the shared error envelope (`error` and `message`).
  * @param {*} err Thrown error.
  * @param {import('express').Request} req Express request.
  * @param {import('express').Response} res Express response.
@@ -185,12 +214,13 @@ function errorHandler(err, req, res, next) {
       ? err
       : new Error('Unknown error');
   const isProduction = process.env.NODE_ENV === 'production';
-  const payload = { success: false, message: 'Internal server error' };
+  const payload = { success: false, error: 'Internal server error', message: 'Internal server error' };
   let status = 500;
 
   if (error.name === 'ValidationError') {
     status = 400;
     payload.message = error.message || 'Validation failed';
+    payload.error = payload.message;
     if (isPlainObject(error.errors)) {
       payload.errors = Object.entries(error.errors).reduce((details, [field, fieldError]) => {
         details[field] = fieldError && fieldError.message ? fieldError.message : 'Invalid value';
@@ -200,22 +230,27 @@ function errorHandler(err, req, res, next) {
   } else if (error.name === 'CastError') {
     status = 400;
     payload.message = `Invalid ${error.path || 'field'}`;
+    payload.error = payload.message;
   } else if (Number(error.code) === 11000) {
     status = 409;
     const source = isPlainObject(error.keyPattern) ? error.keyPattern : error.keyValue;
     const keys = isPlainObject(source) ? Object.keys(source) : [];
     payload.message = keys.length > 0 ? `Duplicate value for: ${keys.join(', ')}` : 'Duplicate value';
+    payload.error = payload.message;
   } else if (error.type === 'entity.parse.failed' || (error instanceof SyntaxError && error.status === 400)) {
     status = 400;
     payload.message = 'Invalid JSON body';
+    payload.error = payload.message;
   } else if (error.type === 'entity.too.large') {
     status = 413;
     payload.message = 'Request body too large';
+    payload.error = payload.message;
   } else {
     const candidateStatus = Number(error.status || error.statusCode);
-    if (candidateStatus >= 400 && candidateStatus < 500) {
+    if (candidateStatus >= 400 && candidateStatus < 600) {
       status = candidateStatus;
       payload.message = error.message || 'Request failed';
+      payload.error = payload.message;
     }
   }
 
@@ -223,10 +258,8 @@ function errorHandler(err, req, res, next) {
     payload.stack = error.stack;
   }
 
-  if (isProduction) {
-    console.error(`[error] ${payload.message}`);
-  } else {
-    console.error(error);
+  if (status >= 500) {
+    console.error('Server Error:', isProduction ? payload.message : error);
   }
 
   res.status(status).json(payload);

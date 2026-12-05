@@ -3,38 +3,77 @@
  * Member 4 - Learning Roadmap Service
  *
  * Responsible for generating personalized
- * four-week learning roadmaps using Gemini AI.
+ * four-week learning roadmaps using Gemini AI (with deterministic fallback).
  */
 
-const GEMINI_API_KEY = process.env.GEMINI_API_KEY;
+const { generateGeminiJson } = require("./geminiClient");
 
-const GEMINI_API_URL =
-  "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent";
+function buildFallbackRoadmap({ candidate, diagnostic, dailyStudyHours }) {
+    const gaps = [
+        ...new Set([
+            ...(diagnostic.missingSkills || []),
+            ...(diagnostic.needsRevisionSkills || []),
+            ...(candidate.claimedSkills || [])
+        ].filter(Boolean))
+    ];
+    const focus = (i, fallback) => gaps[i] || fallback;
+    const hours = Math.min(Number(dailyStudyHours) || 2, 4);
 
-  /**
- * Extract and parse JSON returned by Gemini.
- */
-function parseGeminiResponse(response) {
-    const generatedText =
-        response?.candidates?.[0]?.content?.parts
-            ?.map((part) => part.text || "")
-            .join("");
+    const weekSpecs = [
+        {
+            week: 1,
+            skill: focus(0, "core fundamentals"),
+            objective: `Build solid foundations in ${focus(0, "core fundamentals")}`,
+            milestone: `Complete hands-on practice module using ${focus(0, "core fundamentals")}`
+        },
+        {
+            week: 2,
+            skill: focus(1, "backend & apis"),
+            objective: `Strengthen ${focus(1, "backend & apis")} and error handling`,
+            milestone: `Implement validated REST endpoints or component workflows in ${focus(1, "backend & apis")}`
+        },
+        {
+            week: 3,
+            skill: focus(2, "databases & deployment"),
+            objective: `Apply ${focus(2, "databases & deployment")} in an end-to-end mini project`,
+            milestone: `Integrate ${focus(2, "databases & deployment")} with automated checks`
+        },
+        {
+            week: 4,
+            skill: focus(3, "system design & interview prep"),
+            objective: `Polish portfolio and interview readiness for ${candidate.targetRole || "target role"}`,
+            milestone: "Complete capstone project review and apply to top matched roles"
+        }
+    ];
 
-    if (!generatedText) {
-        throw new Error("Gemini returned an empty response.");
-    }
-
-    const cleanedText = generatedText
-        .replace(/^```json\s*/i, "")
-        .replace(/^```\s*/i, "")
-        .replace(/\s*```$/, "")
-        .trim();
-
-    try {
-        return JSON.parse(cleanedText);
-    } catch (error) {
-        throw new Error("Gemini returned invalid JSON.");
-    }
+    return {
+        title: `4-Week ${candidate.targetRole || "Career"} Readiness Roadmap`,
+        duration: "4 weeks",
+        weeks: weekSpecs.map((spec) => ({
+            week: spec.week,
+            objective: spec.objective,
+            skills: [spec.skill],
+            days: Array.from({ length: 7 }, (_, dIdx) => ({
+                day: dIdx + 1,
+                topic: `${spec.skill} — Day ${dIdx + 1} Practice`,
+                tasks: [
+                    dIdx < 3
+                        ? `Study core concepts and syntax for ${spec.skill}`
+                        : dIdx < 6
+                        ? `Build and test a practical mini-exercise on ${spec.skill}`
+                        : `Review Week ${spec.week} notes and summarize key takeaways`
+                ],
+                estimatedHours: hours,
+                resources: [`${spec.skill} official documentation & freeCodeCamp tutorials`],
+                completionCriteria: `Complete Day ${dIdx + 1} exercise and commit progress`
+            })),
+            milestone: spec.milestone,
+            assessment: {
+                type: "Practical milestone check",
+                description: spec.milestone
+            }
+        }))
+    };
 }
 
 /**
@@ -108,105 +147,6 @@ Use this JSON structure:
 
 
 /**
- * Send the roadmap prompt to Gemini AI with automatic retries.
- */
-async function generateWithGemini(prompt) {
-    if (!GEMINI_API_KEY) {
-        throw new Error("GEMINI_API_KEY is missing.");
-    }
-
-    const maxAttempts = 3;
-    const retryableStatuses = [429, 500, 502, 503, 504];
-
-    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-        try {
-            const response = await fetch(
-                `${GEMINI_API_URL}?key=${GEMINI_API_KEY}`,
-                {
-                    method: "POST",
-                    headers: {
-                        "Content-Type": "application/json"
-                    },
-                    body: JSON.stringify({
-                        contents: [
-                            {
-                                parts: [{ text: prompt }]
-                            }
-                        ],
-                        generationConfig: {
-                            responseMimeType: "application/json",
-                            temperature: 0.4
-                        }
-                    }),
-                    signal: AbortSignal.timeout(30000)
-                }
-            );
-
-            if (!response.ok) {
-                const errorDetails = await response.text();
-
-                if (
-                    retryableStatuses.includes(response.status) &&
-                    attempt < maxAttempts
-                ) {
-                    console.log(
-                        `Gemini API temporarily unavailable (${response.status}). Retry ${attempt}/${maxAttempts}...`
-                    );
-
-                    await new Promise(resolve =>
-                        setTimeout(resolve, attempt * 2000)
-                    );
-
-                    continue;
-                }
-
-                throw new Error(
-                    `Gemini API error (${response.status}): ${errorDetails}`
-                );
-            }
-
-            const result = await response.json();
-
-            return parseGeminiResponse(result);
-
-        } catch (error) {
-            const isApiError = error.message.startsWith("Gemini API error");
-            const isTimeout = error.name === "TimeoutError";
-            const isNetworkError =
-                error.name === "TypeError" ||
-                error.name === "AbortError" ||
-                isTimeout;
-
-            if (isApiError && !retryableStatuses.some(status =>
-                error.message.startsWith(`Gemini API error (${status})`)
-            )) {
-                throw error;
-            }
-
-            if (!isApiError && !isNetworkError) {
-                throw error;
-            }
-
-            if (attempt === maxAttempts) {
-                throw new Error(
-                    `Gemini request failed after ${maxAttempts} attempts: ${error.message}`
-                );
-            }
-
-            console.log(
-                `Gemini request failed (${error.message}). Retry ${attempt}/${maxAttempts}...`
-            );
-
-            await new Promise(resolve =>
-                setTimeout(resolve, attempt * 2000)
-            );
-        }
-    }
-
-    throw new Error("Gemini request failed after multiple attempts.");
-}
-
-/**
  * Generate a personalized four-week learning roadmap.
  */
 async function generateRoadmap({
@@ -234,9 +174,19 @@ async function generateRoadmap({
         dailyStudyHours
     });
 
-    const roadmap = await generateWithGemini(prompt);
-
-    validateRoadmap(roadmap, dailyStudyHours);
+    let roadmap;
+    try {
+        roadmap = await generateGeminiJson({
+            prompt,
+            temperature: 0.4,
+            timeoutMessage: "Gemini roadmap generation timed out."
+        });
+        validateRoadmap(roadmap, dailyStudyHours);
+    } catch (err) {
+        console.warn(`Gemini roadmap fallback activated (${err.message})`);
+        roadmap = buildFallbackRoadmap({ candidate, diagnostic, dailyStudyHours });
+        validateRoadmap(roadmap, dailyStudyHours);
+    }
 
     return roadmap;
 }

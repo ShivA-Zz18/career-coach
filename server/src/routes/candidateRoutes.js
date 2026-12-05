@@ -1,12 +1,14 @@
 const express = require('express');
 
 const Candidate = require('../models/Candidate');
+const { QUIZ_PASS_THRESHOLD, PROGRESSION_STATES } = require('../config/constants');
 const { validateObjectId, validateCandidatePatch } = require('../middleware/validateMiddleware');
 
 const router = express.Router();
 
 const CATEGORIES = ['aptitude', 'problemSolving', 'resumeTech'];
-const SUMMARY_FIELDS = 'name email targetRole interests resumeFileName createdAt updatedAt';
+const SUMMARY_FIELDS =
+  'name email targetRole domain experienceLevel interests resumeFileName resumeAnalyzed quizPassed progressionState overallScore createdAt updatedAt';
 
 /**
  * Coerces a stored numeric value to a finite number, defaulting to 0.
@@ -34,13 +36,37 @@ function toStringArray(value) {
  * @returns {object} Candidate summary.
  */
 function toCandidateSummary(candidate, includeUpdatedAt) {
+  const resumeAnalyzed =
+    typeof candidate.resumeAnalyzed === 'boolean'
+      ? candidate.resumeAnalyzed
+      : Boolean(candidate.resumeFileName || (candidate.claimedSkills || []).length > 0);
+  const quizPassed =
+    typeof candidate.quizPassed === 'boolean'
+      ? candidate.quizPassed
+      : Number(candidate.overallScore) >= QUIZ_PASS_THRESHOLD &&
+        Array.isArray(candidate.verifiedSkills) &&
+        candidate.verifiedSkills.length > 0;
+  const progressionState =
+    candidate.progressionState ||
+    (quizPassed
+      ? PROGRESSION_STATES.QUIZ_PASSED
+      : resumeAnalyzed
+      ? PROGRESSION_STATES.RESUME_ANALYZED
+      : PROGRESSION_STATES.LOCKED);
+
   const summary = {
     id: String(candidate._id),
     name: typeof candidate.name === 'string' ? candidate.name : '',
     email: typeof candidate.email === 'string' ? candidate.email : '',
     targetRole: typeof candidate.targetRole === 'string' ? candidate.targetRole : '',
+    domain: typeof candidate.domain === 'string' ? candidate.domain : '',
+    experienceLevel: typeof candidate.experienceLevel === 'string' ? candidate.experienceLevel : 'Fresher / Student',
     interests: Array.isArray(candidate.interests) ? candidate.interests.slice() : [],
     resumeFileName: typeof candidate.resumeFileName === 'string' ? candidate.resumeFileName : '',
+    resumeAnalyzed,
+    quizPassed,
+    progressionState,
+    overallScore: toNumber(candidate.overallScore),
     createdAt: candidate.createdAt
   };
   if (includeUpdatedAt) summary.updatedAt = candidate.updatedAt;
@@ -163,26 +189,59 @@ router.get('/:id', validateObjectId('id'), async (req, res, next) => {
     const answers = isEvaluated ? sanitizeAnswers(assessment.answers, questionIds) : [];
     const breakdown = buildBreakdown(questions, answers);
     const correctCount = answers.filter((answer) => answer.isCorrect).length;
+    const summary = toCandidateSummary(candidate, false);
+    const questionReview = isEvaluated
+      ? questions.map((question) => {
+          const answer = answers.find((a) => a.questionId === question.id);
+          return {
+            questionId: question.id,
+            questionText: question.questionText,
+            category: question.category,
+            skill: question.skill,
+            options: question.options,
+            selectedOption: answer ? answer.selectedOption : -1,
+            correctAnswer: question.correctAnswer,
+            isCorrect: Boolean(answer && answer.isCorrect),
+            explanation: question.explanation || '',
+          };
+        })
+      : [];
 
     const quiz = {
       status: assessment === null ? 'not_started' : isEvaluated ? 'evaluated' : 'generated',
       pillarScores: toPillarScores(assessment ? assessment.pillarScores : candidate.pillarScores),
       totalScore: assessment ? toNumber(assessment.totalScore) : 0,
       overallScore: toNumber(candidate.overallScore),
+      readinessScore: toNumber(candidate.overallScore),
+      quizPassed: summary.quizPassed,
+      passThreshold: QUIZ_PASS_THRESHOLD,
       answeredCount: answers.length,
       correctCount,
       breakdown,
       answers,
-      questions
+      questions,
+      questionReview
     };
 
     return res.status(200).json({
       success: true,
       data: {
-        candidate: toCandidateSummary(candidate, false),
+        candidate: summary,
+        progression: {
+          state: summary.progressionState,
+          resumeAnalyzed: summary.resumeAnalyzed,
+          quizPassed: summary.quizPassed,
+          passThreshold: QUIZ_PASS_THRESHOLD,
+        },
         skills: {
           claimedSkills: toStringArray(candidate.claimedSkills),
+          detectedSkills: toStringArray(
+            (candidate.detectedSkills || []).length > 0 ? candidate.detectedSkills : candidate.claimedSkills
+          ),
           missingSkills: toStringArray(candidate.missingSkills),
+          skillGaps: toStringArray(
+            (candidate.skillGaps || []).length > 0 ? candidate.skillGaps : candidate.missingSkills
+          ),
           verifiedSkills: toStringArray(candidate.verifiedSkills),
           needsRevisionSkills: toStringArray(candidate.needsRevisionSkills)
         },
@@ -198,9 +257,14 @@ router.get('/:id', validateObjectId('id'), async (req, res, next) => {
 
 router.patch('/:id', validateObjectId('id'), validateCandidatePatch, async (req, res, next) => {
   try {
+    const updatePayload = {
+      ...req.cleanBody,
+      roadmapHash: '',
+      coursesHash: '',
+    };
     const candidate = await Candidate.findByIdAndUpdate(
       req.params.id,
-      { $set: req.cleanBody },
+      { $set: updatePayload },
       { new: true, runValidators: true, context: 'query' }
     )
       .select(SUMMARY_FIELDS)

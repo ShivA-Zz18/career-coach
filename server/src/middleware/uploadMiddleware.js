@@ -1,32 +1,32 @@
 'use strict';
 
 const fs = require('fs');
-const path = require('path');
 const multer = require('multer');
 
-const UPLOADS_DIR = path.resolve(__dirname, '../../uploads');
-const MAX_PDF_SIZE_BYTES = 10 * 1024 * 1024; // 10 MB
+const MAX_RESUME_SIZE_BYTES = 10 * 1024 * 1024; // 10 MB
 
-const diskStorage = multer.diskStorage({
-  destination: (_req, _file, cb) => {
-    if (!fs.existsSync(UPLOADS_DIR)) {
-      fs.mkdirSync(UPLOADS_DIR, { recursive: true });
-    }
-    cb(null, UPLOADS_DIR);
-  },
-  filename: (_req, file, cb) => {
-    const sanitized = file.originalname.replace(/[^a-zA-Z0-9._-]/g, '_');
-    cb(null, `${Date.now()}-${sanitized}`);
-  },
-});
+const memoryStorage = multer.memoryStorage();
 
-const pdfFileFilter = (_req, file, cb) => {
-  const hasPdfExt = /\.pdf$/i.test(file.originalname || '');
-  const allowedMimes = ['application/pdf', 'application/x-pdf'];
-  const hasPdfMime = allowedMimes.includes((file.mimetype || '').toLowerCase());
+const ALLOWED_EXT_REGEX = /\.(pdf|docx|txt|md)$/i;
+const ALLOWED_MIME_TYPES = new Set([
+  'application/pdf',
+  'application/x-pdf',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  'text/plain',
+  'text/markdown',
+]);
 
-  if (!hasPdfExt || !hasPdfMime) {
-    const err = new Error('Only PDF resume files (.pdf) are allowed.');
+const resumeFileFilter = (_req, file, cb) => {
+  const original = file.originalname || '';
+  const mime = (file.mimetype || '').toLowerCase();
+  const hasAllowedExt = ALLOWED_EXT_REGEX.test(original);
+  const isDocxGenericZip =
+    /\.docx$/i.test(original) &&
+    ['application/zip', 'application/x-zip-compressed', 'application/octet-stream'].includes(mime);
+  const hasAllowedMime = ALLOWED_MIME_TYPES.has(mime) || isDocxGenericZip;
+
+  if (!hasAllowedExt || !hasAllowedMime) {
+    const err = new Error('Only PDF (.pdf), Word (.docx), or plain text (.txt/.md) resume files are allowed.');
     err.status = 400;
     return cb(err);
   }
@@ -35,13 +35,14 @@ const pdfFileFilter = (_req, file, cb) => {
 };
 
 const upload = multer({
-  storage: diskStorage,
-  limits: { fileSize: MAX_PDF_SIZE_BYTES },
-  fileFilter: pdfFileFilter,
+  storage: memoryStorage,
+  limits: { fileSize: MAX_RESUME_SIZE_BYTES },
+  fileFilter: resumeFileFilter,
 });
 
 /**
- * Deletes an uploaded file safely (used for cleanup after failed scans).
+ * Deletes a temporary disk file safely when callers provide a path.
+ * No-op for memory-buffered uploads.
  * @param {string | undefined | null} filePath
  */
 const cleanupFile = async (filePath) => {
@@ -56,10 +57,15 @@ const cleanupFile = async (filePath) => {
 };
 
 /**
- * Express middleware accepting a single PDF under `resume`, `file`, or `document`,
- * normalizing it onto `req.file` and returning clean 400 responses on upload errors.
+ * Express middleware accepting either JSON payloads (manual resume text fallback)
+ * or a single resume file (.pdf, .docx, .txt, .md) under `resume`, `file`, or `document`,
+ * buffering uploads in memory on `req.file` so no orphaned files remain on disk.
  */
 const uploadResumePdf = (req, res, next) => {
+  if (req.is('application/json')) {
+    return next();
+  }
+
   const multiFieldHandler = upload.fields([
     { name: 'resume', maxCount: 1 },
     { name: 'file', maxCount: 1 },
@@ -71,7 +77,7 @@ const uploadResumePdf = (req, res, next) => {
       if (err instanceof multer.MulterError && err.code === 'LIMIT_FILE_SIZE') {
         return res.status(400).json({
           success: false,
-          error: 'Resume PDF exceeds the 10 MB size limit.',
+          error: 'Resume file exceeds the 10 MB size limit.',
         });
       }
       return res.status(err.status || 400).json({
@@ -96,5 +102,4 @@ module.exports = {
   upload,
   uploadResumePdf,
   cleanupFile,
-  UPLOADS_DIR,
 };

@@ -1,5 +1,6 @@
 import { useNavigate } from "react-router-dom";
-import { Check } from "lucide-react";
+import { Check, Lock } from "lucide-react";
+import { useProgressionStore } from "../hooks/useProgressionStore.js";
 
 const STEPS = [
   { num: 1, label: "Upload Resume", path: "/" },
@@ -8,14 +9,23 @@ const STEPS = [
   { num: 4, label: "Roadmap & Courses", path: "/dashboard" },
 ];
 
-export default function CoachStepper({ activeStep = 1, hasCandidate = false, hasDiagnostic = false }) {
+export default function CoachStepper({
+  activeStep = 1,
+  hasCandidate,
+  hasDiagnostic,
+}) {
   const navigate = useNavigate();
+  const progression = useProgressionStore();
+
+  const resumeReady = hasCandidate ?? progression.resumeAnalyzed;
+  const quizUnlocked = progression.quizPassed;
+  const quizCompleted = Boolean(quizUnlocked || (hasDiagnostic && quizUnlocked));
 
   const canVisit = (stepNum) => {
     if (stepNum === 1) return true;
-    if (stepNum === 2) return hasCandidate;
-    if (stepNum === 3) return hasCandidate;
-    if (stepNum === 4) return hasCandidate;
+    if (stepNum === 2) return resumeReady;
+    if (stepNum === 3) return resumeReady;
+    if (stepNum === 4) return Boolean(resumeReady && quizUnlocked);
     return false;
   };
 
@@ -23,8 +33,9 @@ export default function CoachStepper({ activeStep = 1, hasCandidate = false, has
     <div className="mb-8 glass-ultra rounded-2xl p-3 md:p-4 border border-white/10">
       <div className="grid grid-cols-2 md:grid-cols-4 gap-2.5">
         {STEPS.map((step) => {
+          const isLockedRoadmap = step.num === 4 && !canVisit(4);
           const isCompleted =
-            step.num < activeStep || (step.num === 3 && hasDiagnostic && activeStep > 3);
+            step.num < activeStep || (step.num === 3 && quizCompleted && activeStep > 3);
           const isActive = step.num === activeStep;
           const clickable = canVisit(step.num);
 
@@ -33,6 +44,12 @@ export default function CoachStepper({ activeStep = 1, hasCandidate = false, has
               key={step.num}
               type="button"
               disabled={!clickable}
+              title={
+                isLockedRoadmap
+                  ? progression.lockReason ||
+                    `Pass quiz (${progression.passThreshold}%+) to unlock`
+                  : step.label
+              }
               onClick={() => clickable && navigate(step.path)}
               className={`flex items-center gap-2.5 px-3 py-2.5 rounded-xl border text-left transition-all ${
                 isActive
@@ -50,12 +67,29 @@ export default function CoachStepper({ activeStep = 1, hasCandidate = false, has
                     ? "bg-neon-cyan text-background"
                     : isCompleted
                     ? "bg-[#39ff14] text-background"
+                    : isLockedRoadmap
+                    ? "bg-[#ffaa00]/15 text-[#ffaa00] border border-[#ffaa00]/30"
                     : "bg-white/10 text-white/60"
                 }`}
               >
-                {isCompleted ? <Check size={13} /> : step.num}
+                {isCompleted ? (
+                  <Check size={13} />
+                ) : isLockedRoadmap ? (
+                  <Lock size={12} />
+                ) : (
+                  step.num
+                )}
               </span>
-              <span className="text-xs font-bold leading-tight">{step.label}</span>
+              <span className="flex-1 min-w-0">
+                <span className="block text-xs font-bold leading-tight truncate">
+                  {step.label}
+                </span>
+                {isLockedRoadmap && (
+                  <span className="block text-[10px] text-[#ffaa00]/85 font-semibold leading-tight mt-0.5">
+                    Pass quiz &ge;{progression.passThreshold}%
+                  </span>
+                )}
+              </span>
             </button>
           );
         })}

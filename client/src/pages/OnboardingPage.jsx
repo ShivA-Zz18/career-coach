@@ -17,19 +17,12 @@ import {
   Sparkles,
   Target,
   RotateCcw,
+  FileText,
 } from "lucide-react";
 import { scanResumePdf, updateCandidateProfile } from "../services/api.js";
+import { CAREER_DOMAINS as DOMAINS } from "../config/progression.js";
 import { useCandidate } from "../context/CandidateContext.jsx";
 import CoachStepper from "../components/CoachStepper.jsx";
-
-const DOMAINS = [
-  "Web Development",
-  "AI/ML",
-  "Data Science",
-  "Cybersecurity",
-  "Cloud",
-  "Software Engineering",
-];
 
 const SCAN_PHRASES = [
   "Reading PDF resume layers... 🔍",
@@ -205,6 +198,8 @@ export default function OnboardingPage() {
   const [name, setName] = useState(candidate?.name || "");
   const [email, setEmail] = useState(candidate?.email || "");
   const [file, setFile] = useState(null);
+  const [inputMode, setInputMode] = useState("upload");
+  const [pastedResumeText, setPastedResumeText] = useState("");
   const [dragActive, setDragActive] = useState(false);
   const [loading, setLoading] = useState(false);
   const [loadingStatus, setLoadingStatus] = useState("");
@@ -241,8 +236,8 @@ export default function OnboardingPage() {
 
   const handleFile = (selected) => {
     if (!selected) return;
-    if (!selected.name.toLowerCase().endsWith(".pdf")) {
-      setError("Please upload a PDF resume (.pdf).");
+    if (!/\.(pdf|docx|txt|md)$/i.test(selected.name || "")) {
+      setError("Please upload a .pdf, .docx, .txt, or .md resume file.");
       return;
     }
     setError("");
@@ -264,8 +259,13 @@ export default function OnboardingPage() {
 
   const handleScanSubmit = async (e) => {
     e.preventDefault();
-    if (!file) {
-      setError("Please select or drop your PDF resume.");
+    const cleanedPaste = pastedResumeText.trim();
+    if (inputMode === "upload" && !file) {
+      setError("Please select or drop your resume file (.pdf, .docx, .txt), or switch to Paste Resume Text.");
+      return;
+    }
+    if (inputMode === "paste" && cleanedPaste.length < 20) {
+      setError("Please paste at least 20 characters of resume text.");
       return;
     }
     if (!targetRole.trim()) {
@@ -275,22 +275,36 @@ export default function OnboardingPage() {
 
     setLoading(true);
     setError("");
-    setLoadingStatus("Uploading PDF resume...");
+    setLoadingStatus(inputMode === "upload" ? "Uploading and parsing resume..." : "Analyzing pasted resume text...");
 
     try {
-      const formData = new FormData();
-      formData.append("resume", file);
-      formData.append("targetRole", targetRole.trim());
-      formData.append("domain", domain);
-      formData.append("interests", interests);
-      formData.append("location", location.trim() || "India");
-      if (name.trim()) formData.append("name", name.trim());
-      if (email.trim()) formData.append("email", email.trim());
+      let payload;
+      if (inputMode === "paste") {
+        payload = {
+          resumeText: cleanedPaste,
+          targetRole: targetRole.trim(),
+          domain,
+          interests,
+          location: location.trim() || "India",
+          ...(name.trim() ? { name: name.trim() } : {}),
+          ...(email.trim() ? { email: email.trim() } : {}),
+        };
+      } else {
+        const formData = new FormData();
+        formData.append("resume", file);
+        formData.append("targetRole", targetRole.trim());
+        formData.append("domain", domain);
+        formData.append("interests", interests);
+        formData.append("location", location.trim() || "India");
+        if (name.trim()) formData.append("name", name.trim());
+        if (email.trim()) formData.append("email", email.trim());
+        payload = formData;
+      }
 
-      const res = await scanResumePdf(formData, (evt) => {
-        if (evt.total) {
+      const res = await scanResumePdf(payload, (evt) => {
+        if (evt.total && inputMode === "upload") {
           const pct = Math.round((evt.loaded * 100) / evt.total);
-          setLoadingStatus(`Uploading PDF: ${pct}%`);
+          setLoadingStatus(`Uploading resume: ${pct}%`);
         }
       });
 
@@ -469,62 +483,111 @@ export default function OnboardingPage() {
           </div>
 
           <div className="grid md:grid-cols-3 gap-6 items-stretch">
-            <motion.div
-              initial={{ opacity: 0, y: 20 }}
-              animate={{ opacity: 1, y: 0 }}
-              className={`md:col-span-2 p-8 rounded-2xl border-2 border-dashed transition-all duration-300 cursor-pointer relative overflow-hidden group ${
-                dragActive
-                  ? "border-neon-cyan bg-neon-cyan/10 shadow-[0_0_30px_hsl(186_100%_50%/0.2)]"
-                  : "border-white/15 bg-white/[0.02] hover:border-neon-cyan/40 hover:bg-neon-cyan/[0.03]"
-              }`}
-              onDragEnter={handleDrag}
-              onDragLeave={handleDrag}
-              onDragOver={handleDrag}
-              onDrop={handleDrop}
-              onClick={() => fileRef.current?.click()}
-            >
-              <div className="absolute top-3 left-3 w-5 h-5 border-t-2 border-l-2 border-neon-cyan/35 group-hover:border-neon-cyan/75 transition-colors" />
-              <div className="absolute top-3 right-3 w-5 h-5 border-t-2 border-r-2 border-neon-cyan/35 group-hover:border-neon-cyan/75 transition-colors" />
-              <div className="absolute bottom-3 left-3 w-5 h-5 border-b-2 border-l-2 border-neon-cyan/35 group-hover:border-neon-cyan/75 transition-colors" />
-              <div className="absolute bottom-3 right-3 w-5 h-5 border-b-2 border-r-2 border-neon-cyan/35 group-hover:border-neon-cyan/75 transition-colors" />
-
-              <div className="text-center">
-                <motion.div
-                  animate={dragActive ? { scale: 1.15, rotate: 5 } : { scale: 1, rotate: 0 }}
-                  className="w-14 h-14 mx-auto mb-4 rounded-xl bg-neon-cyan/10 border border-neon-cyan/25 flex items-center justify-center shadow-[0_0_20px_hsl(186_100%_50%/0.15)]"
+            <div className="md:col-span-2 flex flex-col gap-3">
+              <div className="inline-flex self-start gap-1.5 glass-ultra p-1 rounded-xl border border-white/10">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setError("");
+                    setInputMode("upload");
+                  }}
+                  className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all ${
+                    inputMode === "upload"
+                      ? "bg-neon-cyan/20 text-neon-cyan border border-neon-cyan/35"
+                      : "text-white/60 hover:text-white"
+                  }`}
                 >
-                  <Upload size={26} className="text-neon-cyan" />
-                </motion.div>
-                <h3 className="font-bold text-lg text-white mb-1">
-                  Step 1B · Upload PDF Resume
-                </h3>
-                <p className="text-sm text-white/55 mb-2">
-                  Drag &amp; drop your resume PDF here, or click to browse
-                </p>
-                <p className="text-xs text-white/35">
-                  PDF format (.pdf) · Max 10 MB · Parsed via pdf-parse + AI
-                </p>
-
-                {file && (
-                  <motion.div
-                    initial={{ opacity: 0, scale: 0.95 }}
-                    animate={{ opacity: 1, scale: 1 }}
-                    className="mt-5 p-3 bg-[#39ff14]/10 border border-[#39ff14]/25 rounded-xl inline-flex items-center gap-2"
-                  >
-                    <CheckCircle2 size={16} className="text-[#39ff14]" />
-                    <span className="text-sm text-[#39ff14] font-semibold">{file.name}</span>
-                  </motion.div>
-                )}
+                  <Upload size={13} /> Upload File (.pdf / .docx / .txt)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setError("");
+                    setInputMode("paste");
+                  }}
+                  className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all ${
+                    inputMode === "paste"
+                      ? "bg-neon-cyan/20 text-neon-cyan border border-neon-cyan/35"
+                      : "text-white/60 hover:text-white"
+                  }`}
+                >
+                  <FileText size={13} /> Paste Resume Text
+                </button>
               </div>
 
-              <input
-                ref={fileRef}
-                type="file"
-                accept=".pdf,application/pdf"
-                className="hidden"
-                onChange={(e) => handleFile(e.target.files?.[0])}
-              />
-            </motion.div>
+              {inputMode === "upload" ? (
+                <motion.div
+                  initial={{ opacity: 0, y: 20 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  className={`flex-1 p-8 rounded-2xl border-2 border-dashed transition-all duration-300 cursor-pointer relative overflow-hidden group ${
+                    dragActive
+                      ? "border-neon-cyan bg-neon-cyan/10 shadow-[0_0_30px_hsl(186_100%_50%/0.2)]"
+                      : "border-white/15 bg-white/[0.02] hover:border-neon-cyan/40 hover:bg-neon-cyan/[0.03]"
+                  }`}
+                  onDragEnter={handleDrag}
+                  onDragLeave={handleDrag}
+                  onDragOver={handleDrag}
+                  onDrop={handleDrop}
+                  onClick={() => fileRef.current?.click()}
+                >
+                  <div className="absolute top-3 left-3 w-5 h-5 border-t-2 border-l-2 border-neon-cyan/35 group-hover:border-neon-cyan/75 transition-colors" />
+                  <div className="absolute top-3 right-3 w-5 h-5 border-t-2 border-r-2 border-neon-cyan/35 group-hover:border-neon-cyan/75 transition-colors" />
+                  <div className="absolute bottom-3 left-3 w-5 h-5 border-b-2 border-l-2 border-neon-cyan/35 group-hover:border-neon-cyan/75 transition-colors" />
+                  <div className="absolute bottom-3 right-3 w-5 h-5 border-b-2 border-r-2 border-neon-cyan/35 group-hover:border-neon-cyan/75 transition-colors" />
+
+                  <div className="text-center">
+                    <motion.div
+                      animate={dragActive ? { scale: 1.15, rotate: 5 } : { scale: 1, rotate: 0 }}
+                      className="w-14 h-14 mx-auto mb-4 rounded-xl bg-neon-cyan/10 border border-neon-cyan/25 flex items-center justify-center shadow-[0_0_20px_hsl(186_100%_50%/0.15)]"
+                    >
+                      <Upload size={26} className="text-neon-cyan" />
+                    </motion.div>
+                    <h3 className="font-bold text-lg text-white mb-1">
+                      Step 1B · Upload Resume
+                    </h3>
+                    <p className="text-sm text-white/55 mb-2">
+                      Drag &amp; drop your resume here, or click to browse
+                    </p>
+                    <p className="text-xs text-white/35">
+                      Supports .pdf, .docx, .txt, .md · Max 10 MB · Parsed via AI + deterministic extractor
+                    </p>
+
+                    {file && (
+                      <motion.div
+                        initial={{ opacity: 0, scale: 0.95 }}
+                        animate={{ opacity: 1, scale: 1 }}
+                        className="mt-5 p-3 bg-[#39ff14]/10 border border-[#39ff14]/25 rounded-xl inline-flex items-center gap-2"
+                      >
+                        <CheckCircle2 size={16} className="text-[#39ff14]" />
+                        <span className="text-sm text-[#39ff14] font-semibold">{file.name}</span>
+                      </motion.div>
+                    )}
+                  </div>
+
+                  <input
+                    ref={fileRef}
+                    type="file"
+                    accept=".pdf,.docx,.txt,.md,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain"
+                    className="hidden"
+                    onChange={(e) => handleFile(e.target.files?.[0])}
+                  />
+                </motion.div>
+              ) : (
+                <div className="aurora-card grain-card p-5 flex-1 flex flex-col">
+                  <label className="mb-2">Step 1B · Paste Plain-Text Resume Content *</label>
+                  <textarea
+                    rows={8}
+                    value={pastedResumeText}
+                    onChange={(e) => setPastedResumeText(e.target.value)}
+                    placeholder="Paste your skills, education, projects, and internship/work experience here..."
+                    className="flex-1 resize-y text-xs leading-relaxed"
+                  />
+                  <p className="text-[11px] text-white/40 mt-2">
+                    Minimum 20 characters ({pastedResumeText.trim().length} entered)
+                  </p>
+                </div>
+              )}
+            </div>
 
             <div className="aurora-card grain-card p-6 flex flex-col justify-between">
               <div>
@@ -542,7 +605,7 @@ export default function OnboardingPage() {
 
               <motion.button
                 type="submit"
-                disabled={!file || loading}
+                disabled={(inputMode === "upload" ? !file : pastedResumeText.trim().length < 20) || loading}
                 whileHover={{ scale: 1.03 }}
                 whileTap={{ scale: 0.96 }}
                 className="btn-primary w-full py-3.5"
@@ -574,8 +637,11 @@ export default function OnboardingPage() {
                   {candidate.name || "Candidate"} — {candidate.targetRole}
                 </h2>
                 <p className="text-xs text-white/55 mt-1">
-                  Domain: <span className="text-neon-cyan font-semibold">{candidate.domain}</span> · Location:{" "}
-                  <span className="text-white/80">{candidate.location}</span>
+                  Domain: <span className="text-neon-cyan font-semibold">{candidate.domain}</span> · Level:{" "}
+                  <span className="text-purple-300 font-semibold">
+                    {candidate.experienceLevel || "Fresher / Student"}
+                  </span>{" "}
+                  · Location: <span className="text-white/80">{candidate.location}</span>
                   {candidate.email ? ` · ${candidate.email}` : ""}
                 </p>
               </div>
